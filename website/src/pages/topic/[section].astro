@@ -30,12 +30,12 @@ if (rootPage) {
   const mdPath = path.resolve('src/data/topics', rootPage.data.filePath);
   if (fs.existsSync(mdPath)) {
     const raw = fs.readFileSync(mdPath, 'utf8');
-    readmeHtml = await renderMd(raw, section);
+    readmeHtml = (await renderMd(raw, section)).html;
   }
 }
 ---
 
-<BaseLayout title={sectionTitle}>
+<BaseLayout title={sectionTitle} description={rootPage?.data.description || undefined}>
   <div class="max-w-4xl mx-auto">
     <!-- Breadcrumb -->
     <nav class="crumb-trail mb-6">
@@ -44,8 +44,9 @@ if (rootPage) {
       <span class="current">{sectionTitle}</span>
     </nav>
 
-    <div class="flex items-center gap-3 mb-8">
-      <h1 class="text-2xl font-bold" style="color: var(--text)">{sectionTitle}</h1>
+    <div class="flex items-center gap-3 mb-4">
+      {/* README supplies its own H1 — only render one here when there is no README */}
+      {!readmeHtml && <h1 class="text-2xl font-bold" style="color: var(--text)">{sectionTitle}</h1>}
       <span class="font-mono text-xs px-2 py-1 rounded" style="background: var(--surface-raised); color: var(--text-dim)">#{sectionOrder}</span>
       <span class="font-mono text-xs px-2 py-1 rounded" style="background: var(--surface-raised); color: var(--text-dim)">{subPages.length} pages</span>
     </div>

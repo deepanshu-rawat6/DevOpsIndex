@@ -136,7 +136,7 @@
 }
 
 /* Tables */
-.prose table { width: 100%; font-size: 0.875rem; border-collapse: collapse; }
+.prose table { display: block; overflow-x: auto; max-width: 100%; font-size: 0.875rem; border-collapse: collapse; }
 .prose thead { background: var(--surface-raised); }
 .prose th { padding: 0.6rem 1rem; text-align: left; font-weight: 600; color: var(--text-dim); border-bottom: 1px solid var(--border); }
 .prose td { padding: 0.55rem 1rem; border-bottom: 1px solid var(--border-soft); vertical-align: middle; }
@@ -306,12 +306,12 @@ pre:hover .copy-btn { opacity: 1; }
 .stepper .stepper-controls button:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
 .stepper .stepper-controls button:disabled { opacity: 0.35; cursor: default; }
 .stepper .stepper-dots { display: flex; gap: 0.4rem; margin: 0 auto; }
-.stepper .stepper-dots span {
-  width: 7px; height: 7px; border-radius: 999px; background: var(--border);
+.stepper .stepper-dots button {
+  width: 7px; height: 7px; padding: 0; border: none; border-radius: 999px; background: var(--border);
   cursor: pointer;
   transition: background 0.15s, transform 0.15s;
 }
-.stepper .stepper-dots span.active { background: var(--accent); transform: scale(1.3); }
+.stepper .stepper-dots button.active { background: var(--accent); transform: scale(1.3); }
 .stepper .stepper-label { font-size: 0.7rem; color: var(--text-faint); white-space: nowrap; }
 
 /* ── Toggle / compare switch ────────────────────────────────── */
@@ -491,7 +491,22 @@ pre:hover .copy-btn { opacity: 1; }
 .mobile-menu-btn:hover { color: var(--text); }
 
 /* ── Sidebar ────────────────────────────────────────────────── */
-.sidebar { border-right: 1px solid var(--border); background: var(--surface-sunken); }
+.sidebar {
+  border-right: 1px solid var(--border);
+  background: var(--surface-sunken);
+  /* The document is the scroller; the sidebar pins under the header and scrolls on its own. */
+  position: sticky;
+  top: var(--header-h);
+  height: calc(100vh - var(--header-h));
+  overflow-y: auto;
+}
+/* Mobile drawer (below lg the sidebar is display:none until .open) */
+@media (max-width: 1023.98px) {
+  .sidebar.open { display: flex; position: fixed; top: var(--header-h); left: 0; z-index: 50; }
+}
+.sidebar-backdrop { position: fixed; inset: 0; z-index: 40; background: rgba(0, 0, 0, 0.5); }
+.sidebar-backdrop[hidden] { display: none; }
+.sidebar-link.visited::after, .pager-link.visited .text-sm::after { content: ' ✓'; color: var(--ok); font-size: 0.75em; }
 .sidebar-index {
   width: 1.25rem; height: 1.25rem;
   border-radius: 0.25rem;
@@ -868,3 +883,36 @@ pre:hover .copy-btn { opacity: 1; }
   border-color: var(--accent) !important;
   color: var(--accent) !important;
 }
+
+/* ── Focus, heading anchors, "On this page" ─────────────────── */
+:root { --header-h: 3.8rem; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.prose :is(h1, h2, h3, h4)[id] { scroll-margin-top: calc(var(--header-h) + 1rem); }
+
+.doc-layout { display: flex; gap: 2rem; justify-content: center; align-items: flex-start; }
+.toc-rail {
+  position: sticky;
+  order: 2;
+  top: calc(var(--header-h) + 1.5rem);
+  width: 14rem;
+  flex-shrink: 0;
+  max-height: calc(100vh - var(--header-h) - 3rem);
+  overflow-y: auto;
+  font-size: 0.78rem;
+}
+.toc-title, .toc-inline summary {
+  font-size: 0.7rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em;
+  color: var(--text-faint); margin-bottom: 0.5rem;
+}
+.toc-inline { border: 1px solid var(--border); border-radius: 0.5rem; padding: 0.6rem 1rem; background: var(--surface); font-size: 0.83rem; }
+.toc-inline summary { cursor: pointer; margin-bottom: 0; }
+.toc-inline[open] summary { margin-bottom: 0.5rem; }
+.toc-link {
+  display: block; padding: 0.2rem 0 0.2rem 0.75rem;
+  color: var(--text-dim); text-decoration: none;
+  border-left: 2px solid var(--border-soft);
+}
+.toc-link.depth-3 { padding-left: 1.5rem; }
+.toc-link:hover { color: var(--accent); }
+.toc-link.active { color: var(--accent); border-left-color: var(--accent); }
+.search-trigger, .theme-toggle { white-space: nowrap; }

@@ -137,15 +137,9 @@ const tierRepresentative: Record<TierKey, number> = { foundation: 1, core: 5, ad
       </div>
     </details>
 
-    <!-- Search -->
+    <!-- Search (opens the full-text Pagefind modal from BaseLayout) -->
     <div>
-      <input
-        type="text"
-        id="section-search"
-        placeholder="Search sections…"
-        class="search-input w-full max-w-md px-4 py-2"
-        oninput="filterSections(this.value)"
-      />
+      <button type="button" data-open-search class="search-input w-full max-w-md px-4 py-2 text-left" style="color: var(--text-faint); cursor: pointer">⌕ Search all {allTopics.length} pages…  <span class="font-mono text-xs">/</span></button>
     </div>
 
     <!-- Section grid -->
@@ -158,7 +152,7 @@ const tierRepresentative: Record<TierKey, number> = { foundation: 1, core: 5, ad
         {sections.map(s => {
           const { key, tier, range } = tierInfo(s.order);
           return (
-            <a href={`/topic/${s.slug}`} class={`section-tile ${key}`} data-title={s.title.toLowerCase()}>
+            <a href={`/topic/${s.slug}`} class={`section-tile ${key}`}>
               <div class="row1">
                 <span class="sw"></span>
                 <span class="idx">#{String(s.order).padStart(2, '0')}</span>
@@ -177,15 +171,6 @@ const tierRepresentative: Record<TierKey, number> = { foundation: 1, core: 5, ad
   </div>
 
   <script>
-    function filterSections(query: string) {
-      const q = query.toLowerCase().trim();
-      document.querySelectorAll<HTMLElement>('.section-tile').forEach(card => {
-        const title = card.dataset.title || '';
-        card.style.display = !q || title.includes(q) ? '' : 'none';
-      });
-    }
-    (window as any).filterSections = filterSections;
-
     // Hero stat strip — count up on load, respecting reduced-motion.
     const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     document.querySelectorAll<HTMLElement>('.stat-strip .val').forEach(el => {

@@ -179,7 +179,7 @@ const graphData = JSON.stringify({ nodes, links });
   <script type="application/json" id="gd" set:html={graphData}></script>
 
   <!-- UMD build — registers ForceGraph3D on window; is:inline stops Astro/Vite from rewriting it -->
-  <script is:inline src="https://cdn.jsdelivr.net/npm/3d-force-graph@1/dist/3d-force-graph.min.js"></script>
+  <script is:inline src="https://cdn.jsdelivr.net/npm/3d-force-graph@1.73.4/dist/3d-force-graph.min.js"></script>
 
   <!-- is:inline so Vite never touches this; ForceGraph3D global is accessible -->
   <script is:inline>

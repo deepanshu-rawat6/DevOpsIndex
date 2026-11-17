@@ -7,7 +7,7 @@ const REPO_ROOT = path.resolve(__dirname, '../..');
 const DATA_DIR = path.resolve(__dirname, '../src/data/topics');
 const CONTENT_DIR = path.resolve(__dirname, '../src/content/topics');
 
-const SECTIONS = [
+export const SECTIONS = [
   {
     slug: 'linux', title: 'Linux', order: 1,
     readOrder: ['README', 'commands', 'boot', 'systemd', 'networking', 'network-tools', 'io-models', 'scheduler', 'security', 'memory-tuning', 'strace-perf', 'containers-evolution', 'cgroup-v2', 'proc-internals', 'ebpf-bpftrace', 'signals', 'namespaces', 'filesystem-internals', 'numa-irq-tuning', 'kernel-memory-internals', 'io-schedulers-and-storage', 'perf-and-flamegraphs', 'auditd'],
@@ -35,7 +35,7 @@ const SECTIONS = [
   },
   {
     slug: 'cicd', title: 'CI/CD', order: 5,
-    readOrder: ['README', 'github-actions', 'jenkins', 'jenkins/ecs-agents', 'argocd', 'gitops-secrets', 'pipeline-design', 'argo-rollouts', 'tekton'],
+    readOrder: ['README', 'github-actions', 'jenkins', 'jenkins/ecs-agents', 'jenkins/plugin-development', 'argocd', 'gitops-secrets', 'pipeline-design', 'argo-rollouts', 'tekton'],
     sectionPrereqs: [
       { title: 'Docker',     slug: 'docker' },
       { title: 'Kubernetes', slug: 'kubernetes' },
@@ -118,7 +118,7 @@ const SECTIONS = [
   },
   {
     slug: 'databases', title: 'Database Internals', order: 14,
-    readOrder: ['README', 'postgres-internals', 'mysql-internals', 'mongodb-internals', 'redis-internals', 'etcd', 'lsm-trees', 'kafka-internals', 'clickhouse-internals', 'elasticsearch-internals', 'replication', 'caching', 'backup-strategies', 'cassandra-internals'],
+    readOrder: ['README', 'postgres-internals', 'mysql-internals', 'mongodb-internals', 'redis-internals', 'etcd', 'lsm-trees', 'kafka-internals', 'kafka-field-guide', 'clickhouse-internals', 'elasticsearch-internals', 'replication', 'caching', 'backup-strategies', 'cassandra-internals', 'spark-internals'],
     sectionPrereqs: [
       { title: 'Linux',      slug: 'linux' },
       { title: 'Networking', slug: 'networking' },
@@ -126,7 +126,7 @@ const SECTIONS = [
   },
   {
     slug: 'on-prem-k8s', title: 'Databases on Kubernetes', order: 15,
-    readOrder: ['README', 'postgres', 'mysql', 'mongodb', 'redis-cluster', 'kafka', 'clickhouse', 'elasticsearch', 'statefulset-patterns'],
+    readOrder: ['README', 'postgres', 'mysql', 'mongodb', 'redis-cluster', 'kafka', 'clickhouse', 'elasticsearch', 'etcd', 'statefulset-patterns'],
     sectionPrereqs: [
       { title: 'Kubernetes',         slug: 'kubernetes' },
       { title: 'Database Internals', slug: 'databases' },
@@ -175,7 +175,7 @@ const SECTIONS = [
   },
   {
     slug: 'sre', title: 'SRE & Debugging', order: 18,
-    readOrder: ['README', 'k8s-debugging', 'k8s-scenarios', 'linux-debugging', 'aws-scenarios', 'gcp-scenarios', 'cicd-scenarios', 'iac-scenarios', 'sre-concepts', 'self-healing-aiops', 'db-monitoring'],
+    readOrder: ['README', 'k8s-debugging', 'k8s-scenarios', 'scenarios-scheduling-scaling', 'linux-debugging', 'aws-scenarios', 'gcp-scenarios', 'cicd-scenarios', 'iac-scenarios', 'sre-concepts', 'oncall-tooling', 'self-healing-aiops', 'db-monitoring'],
     sectionPrereqs: [
       { title: 'Linux',      slug: 'linux' },
       { title: 'Kubernetes', slug: 'kubernetes' },
@@ -219,18 +219,6 @@ const SECTIONS = [
     },
   },
   {
-    slug: 'go', title: 'Go', order: 23,
-    readOrder: ['README', 'concurrency', 'context', 'sync-primitives', 'runtime-scheduler', 'error-handling', 'http-patterns'],
-    sectionPrereqs: [
-      { title: 'Linux',      slug: 'linux' },
-      { title: 'Networking', slug: 'networking' },
-    ],
-    prerequisites: {
-      'runtime-scheduler': [{ title: 'Go — Concurrency',      slug: 'go/concurrency' },
-                             { title: 'Go — Sync Primitives', slug: 'go/sync-primitives' }],
-    },
-  },
-  {
     slug: 'security-engineering', title: 'Security Engineering', order: 21,
     readOrder: ['README', 'container-security', 'supply-chain', 'secrets-management', 'sast-dast', 'k8s-security', 'threat-modeling', 'zero-trust', 'compliance-automation', 'falco-sidekick'],
     sectionPrereqs: [
@@ -257,6 +245,18 @@ const SECTIONS = [
       'cilium':   [{ title: 'K8s Networking',  slug: 'kubernetes/networking' }],
       'tetragon': [{ title: 'Cilium',          slug: 'ebpf/cilium' },
                    { title: 'K8s Security',    slug: 'security-engineering/k8s-security' }],
+    },
+  },
+  {
+    slug: 'go', title: 'Go', order: 23,
+    readOrder: ['README', 'concurrency', 'context', 'sync-primitives', 'runtime-scheduler', 'error-handling', 'http-patterns'],
+    sectionPrereqs: [
+      { title: 'Linux',      slug: 'linux' },
+      { title: 'Networking', slug: 'networking' },
+    ],
+    prerequisites: {
+      'runtime-scheduler': [{ title: 'Go — Concurrency',      slug: 'go/concurrency' },
+                             { title: 'Go — Sync Primitives', slug: 'go/sync-primitives' }],
     },
   },
 ];
@@ -291,7 +291,7 @@ function fixMermaid(content) {
   });
 }
 
-function extractTitle(content, filename) {
+export function extractTitle(content, filename) {
   const match = content.match(/^#{1,2}\s+(.+)$/m);
   if (match) return match[1].trim();
   return filename
@@ -300,13 +300,14 @@ function extractTitle(content, filename) {
     .replace(/\b\w/g, c => c.toUpperCase());
 }
 
-function extractDescription(content) {
+export function extractDescription(content) {
   const lines = content.split('\n');
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i].trim();
-    if (!line || line.startsWith('#') || line.startsWith('|') || line.startsWith('```') || line.startsWith('<')) continue;
+    if (!line || line.startsWith('#') || line.startsWith('|') || line.startsWith('```') || line.startsWith('<') || /^[-*_]{3,}$/.test(line)) continue;
     // Strip inline markdown: bold, italic, backticks, links
     return line
+      .replace(/^(>|[-*+]|\d+\.)\s+/, '')
       .replace(/\*\*(.+?)\*\*/g, '$1')
       .replace(/\*(.+?)\*/g, '$1')
       .replace(/`(.+?)`/g, '$1')
@@ -317,7 +318,7 @@ function extractDescription(content) {
 }
 
 // Recursively collect all .md files in a directory
-function collectMdFiles(dir, baseDir = dir) {
+export function collectMdFiles(dir, baseDir = dir) {
   const results = [];
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     const full = path.join(dir, entry.name);
@@ -333,7 +334,7 @@ function collectMdFiles(dir, baseDir = dir) {
 // Convert a relPath to the "key" used in readOrder
 // e.g. "README.md" → "README", "workloads.md" → "workloads"
 // "github-actions/README.md" → "github-actions", "jenkins/ecs-agents.md" → "jenkins/ecs-agents"
-function relPathToOrderKey(relPath) {
+export function relPathToOrderKey(relPath) {
   const normalized = relPath.replace(/\\/g, '/');
   const withoutExt = normalized.replace(/\.md$/, '');
   // subdir/README → subdir
@@ -413,7 +414,39 @@ function syncAll() {
   console.log(`\nSynced ${totalPages} pages to src/data/topics/ and src/content/topics/`);
 }
 
+// Structure checks: every doc is in readOrder, every readOrder entry has a
+// file, and every relative markdown link resolves. Returns a list of problems.
+export function checkAll() {
+  const problems = [];
+  for (const section of SECTIONS) {
+    const sectionDir = path.join(REPO_ROOT, section.slug);
+    if (!fs.existsSync(sectionDir)) { problems.push(`${section.slug}: section directory missing`); continue; }
+    const files = collectMdFiles(sectionDir);
+    const keys = new Set(files.map(relPathToOrderKey));
+    for (const k of keys) if (!section.readOrder.includes(k)) problems.push(`${section.slug}/${k}: not in readOrder`);
+    for (const k of section.readOrder) if (!keys.has(k)) problems.push(`${section.slug}/${k}: in readOrder but no file`);
+    for (const rel of files) {
+      const file = path.join(sectionDir, rel);
+      const body = fs.readFileSync(file, 'utf8').replace(/```[\s\S]*?```/g, '');
+      for (const m of body.matchAll(/\]\(([^)\s#]+)(#[^)]*)?\)/g)) {
+        if (/^(https?:|mailto:)/.test(m[1])) continue;
+        if (!fs.existsSync(path.resolve(path.dirname(file), m[1]))) problems.push(`${section.slug}/${rel}: broken link ${m[1]}`);
+      }
+    }
+  }
+  return problems;
+}
+
+// Only run when executed directly (gen-readme.js imports SECTIONS and helpers).
+const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isMain) {
 syncAll();
+
+const problems = checkAll();
+if (problems.length) {
+  console.warn(`\n${problems.length} structure problem(s):\n  ` + problems.join('\n  '));
+  if (process.argv.includes('--check')) process.exit(1);
+}
 
 // Watch mode: run with `node scripts/sync-content.js --watch` (or `npm run sync:watch`)
 if (process.argv.includes('--watch')) {
@@ -427,4 +460,5 @@ if (process.argv.includes('--watch')) {
       syncAll();
     }, 300);
   });
+}
 }

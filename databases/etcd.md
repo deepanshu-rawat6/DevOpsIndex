@@ -348,7 +348,7 @@ etcdctl defrag --endpoints=https://10.0.0.3:2379
 etcdctl alarm disarm
 ```
 
-For the full snapshot restore procedure (stopping the API server, restoring on each member, restarting), see [Backup & Disaster Recovery → etcd backup](/topic/advanced/backup-dr).
+For the full snapshot restore procedure (stopping the API server, restoring on each member, restarting), see [Backup & Disaster Recovery → etcd backup](../advanced/backup-dr.md).
 
 ---
 

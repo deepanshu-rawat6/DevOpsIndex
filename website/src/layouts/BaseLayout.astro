@@ -26,6 +26,7 @@ for (const s of sections) {
 }
 
 const currentPath = Astro.url.pathname;
+const canonical = Astro.site ? new URL(currentPath, Astro.site).href : null;
 ---
 
 <!DOCTYPE html>
@@ -34,6 +35,8 @@ const currentPath = Astro.url.pathname;
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="description" content={description} />
+  {canonical && <link rel="canonical" href={canonical} />}
+  {canonical && <meta property="og:url" content={canonical} />}
   <meta property="og:title" content={`${title} | DevOpsIndex`} />
   <meta property="og:description" content={description} />
   <meta property="og:type" content="website" />
@@ -71,9 +74,9 @@ const currentPath = Astro.url.pathname;
     <div class="header-right">
       <button id="search-btn" class="search-trigger" aria-label="Search (/)">⌕ Search</button>
       <button id="theme-toggle" class="theme-toggle" type="button" aria-label="Toggle color theme">
-        <span class="sw"></span>--theme=<span class="theme-toggle-label">dark</span>
+        <span class="sw"></span><span class="hidden sm:inline">--theme=</span><span class="theme-toggle-label">dark</span>
       </button>
-      <button id="mobile-menu-btn" class="mobile-menu-btn lg:hidden">
+      <button id="mobile-menu-btn" class="mobile-menu-btn lg:hidden" type="button" aria-label="Toggle navigation" aria-controls="sidebar" aria-expanded="false">
         <svg xmlns="http://www.w3.org/2000/svg" class="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor">
           <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16M4 12h16M4 18h16" />
         </svg>
@@ -81,9 +84,11 @@ const currentPath = Astro.url.pathname;
     </div>
   </header>
 
-  <div class="flex flex-1 overflow-hidden">
+  <div class="flex flex-1">
+    <div id="sidebar-backdrop" class="sidebar-backdrop" hidden></div>
     <!-- Sidebar -->
-    <nav id="sidebar" class="sidebar hidden lg:flex flex-col w-64 overflow-y-auto py-4 shrink-0">
+    <nav id="sidebar" class="sidebar hidden lg:flex flex-col w-64 py-4 shrink-0" aria-label="Sections">
+      <a href="/graph" class="sidebar-link sm:hidden" style="padding-left:1rem">⬡ Knowledge graph</a>
       {sections.map(section => (
         <details class="group" open={currentPath.startsWith(`/topic/${section.pages[0]?.data.section}`)}>
           <summary class="sidebar-summary">
@@ -106,13 +111,13 @@ const currentPath = Astro.url.pathname;
     </nav>
 
     <!-- Main content -->
-    <main class="flex-1 overflow-y-auto p-6">
+    <main class="flex-1 min-w-0 p-6" data-pagefind-body>
       <slot />
     </main>
   </div>
 
   <!-- Search modal (pagefind UI — only functional after `npm run build`) -->
-  <div id="search-modal" class="search-modal" hidden>
+  <div id="search-modal" class="search-modal" role="dialog" aria-modal="true" aria-label="Search" hidden>
     <div class="search-modal-backdrop"></div>
     <div class="search-modal-inner">
       <div class="search-modal-header">
@@ -126,19 +131,44 @@ const currentPath = Astro.url.pathname;
   </div>
 
   <script>
-    // Mobile sidebar toggle
-    document.getElementById('mobile-menu-btn')?.addEventListener('click', () => {
+    // Mobile sidebar drawer — .open is styled in global.css (below lg only).
+    function initSidebar() {
+      const btn = document.getElementById('mobile-menu-btn');
       const sidebar = document.getElementById('sidebar');
-      if (sidebar) {
-        sidebar.classList.toggle('hidden');
-        sidebar.classList.toggle('flex');
-        sidebar.classList.toggle('fixed');
-        sidebar.classList.toggle('inset-y-0');
-        sidebar.classList.toggle('left-0');
-        sidebar.classList.toggle('z-50');
-        sidebar.classList.toggle('pt-16');
-      }
-    });
+      const backdrop = document.getElementById('sidebar-backdrop');
+      if (!sidebar) return;
+      const setOpen = (open: boolean) => {
+        sidebar.classList.toggle('open', open);
+        if (backdrop) backdrop.hidden = !open;
+        btn?.setAttribute('aria-expanded', String(open));
+      };
+      btn?.addEventListener('click', () => setOpen(!sidebar.classList.contains('open')));
+      backdrop?.addEventListener('click', () => setOpen(false));
+      sidebar.addEventListener('click', e => { if ((e.target as HTMLElement).closest('a')) setOpen(false); });
+      document.addEventListener('keydown', e => { if (e.key === 'Escape') setOpen(false); });
+      // Keep the current page visible in the (independently scrolling) sidebar.
+      // (scrollTop, not scrollIntoView — that would also scroll the document.)
+      const active = sidebar.querySelector<HTMLElement>('.sidebar-link.active');
+      if (active) sidebar.scrollTop = active.offsetTop - sidebar.clientHeight / 2;
+    }
+
+    // "On this page" — highlight the heading currently near the top of the viewport.
+    function initToc() {
+      const links = Array.from(document.querySelectorAll<HTMLAnchorElement>('.toc-rail .toc-link'));
+      if (!links.length) return;
+      const byId = new Map(links.map(a => [decodeURIComponent(a.hash.slice(1)), a]));
+      const io = new IntersectionObserver(entries => {
+        for (const e of entries) {
+          if (!e.isIntersecting) continue;
+          links.forEach(a => a.classList.remove('active'));
+          const a = byId.get(e.target.id);
+          a?.classList.add('active');
+          const rail = a?.closest<HTMLElement>('.toc-rail');
+          if (a && rail) rail.scrollTop = a.offsetTop - rail.clientHeight / 2;
+        }
+      }, { rootMargin: '-64px 0px -75% 0px' });
+      byId.forEach((_, id) => { const h = document.getElementById(id); if (h) io.observe(h); });
+    }
 
     // ── Theme toggle ──────────────────────────────────────────
     // Bare :root carries light tokens, prefers-color-scheme swaps to
@@ -187,11 +217,14 @@ const currentPath = Astro.url.pathname;
       });
       if (!_mermaidDivs.length) return;
       const s = document.createElement('script');
-      s.src = 'https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js';
+      s.src = 'https://cdn.jsdelivr.net/npm/mermaid@11.17.2/dist/mermaid.min.js';
       s.onload = () => {
         _mermaid = (window as any).mermaid;
         _mermaid.initialize({ startOnLoad: false, theme: currentTheme() === 'light' ? 'default' : 'dark', securityLevel: 'loose' });
-        _mermaid.run();
+        // Diagrams change page height as they render — re-land on the #anchor afterwards.
+        _mermaid.run().then(() => {
+          if (location.hash) document.getElementById(decodeURIComponent(location.hash.slice(1)))?.scrollIntoView();
+        });
       };
       s.onerror = () => console.warn('[DevOpsIndex] Mermaid failed to load');
       document.head.appendChild(s);
@@ -275,10 +308,13 @@ const currentPath = Astro.url.pathname;
       document.querySelectorAll<HTMLElement>('.tab-group').forEach(group => {
         const buttons = Array.from(group.querySelectorAll<HTMLButtonElement>('.tab-buttons [data-tab]'));
         const panels = Array.from(group.querySelectorAll<HTMLElement>('.tab-panel'));
+        group.querySelector('.tab-buttons')?.setAttribute('role', 'tablist');
         buttons.forEach(btn => {
+          btn.setAttribute('role', 'tab');
+          btn.setAttribute('aria-selected', String(btn.classList.contains('active')));
           btn.addEventListener('click', () => {
             const target = btn.dataset.tab;
-            buttons.forEach(b => b.classList.toggle('active', b === btn));
+            buttons.forEach(b => { b.classList.toggle('active', b === btn); b.setAttribute('aria-selected', String(b === btn)); });
             panels.forEach(p => p.classList.toggle('active', p.dataset.tabPanel === target));
           });
         });
@@ -302,7 +338,9 @@ const currentPath = Astro.url.pathname;
 
         if (dotsEl) {
           panels.forEach((_, i) => {
-            const dot = document.createElement('span');
+            const dot = document.createElement('button');
+            dot.type = 'button';
+            dot.setAttribute('aria-label', `Go to step ${i + 1}`);
             if (i === 0) dot.classList.add('active');
             dot.addEventListener('click', () => goTo(i));
             dotsEl.appendChild(dot);
@@ -329,9 +367,10 @@ const currentPath = Astro.url.pathname;
         const buttons = Array.from(group.querySelectorAll<HTMLButtonElement>('.toggle-buttons [data-toggle-opt]'));
         const panels = Array.from(group.querySelectorAll<HTMLElement>('.toggle-panel'));
         buttons.forEach(btn => {
+          btn.setAttribute('aria-pressed', String(btn.classList.contains('active')));
           btn.addEventListener('click', () => {
             const target = btn.dataset.toggleOpt;
-            buttons.forEach(b => b.classList.toggle('active', b === btn));
+            buttons.forEach(b => { b.classList.toggle('active', b === btn); b.setAttribute('aria-pressed', String(b === btn)); });
             panels.forEach(p => p.classList.toggle('active', p.dataset.togglePanel === target));
           });
         });
@@ -347,6 +386,11 @@ const currentPath = Astro.url.pathname;
           visited.push(p);
           localStorage.setItem(key, JSON.stringify(visited));
         }
+        // Mark already-read pages in the sidebar and section lists.
+        const seen = new Set(visited);
+        document.querySelectorAll<HTMLAnchorElement>('a.sidebar-link, a.pager-link').forEach(a => {
+          if (seen.has(a.pathname.replace(/\/$/, ''))) a.classList.add('visited');
+        });
       } catch (_) {}
     }
 
@@ -374,14 +418,21 @@ const currentPath = Astro.url.pathname;
         modal.querySelector<HTMLElement>('.pagefind-ui__search-input')?.focus();
       };
 
+      const closeSearch = () => {
+        if (modal.hidden) return;
+        modal.hidden = true;
+        btn.focus();
+      };
       btn.addEventListener('click', openSearch);
-      closeBtn?.addEventListener('click', () => { modal.hidden = true; });
-      modal.querySelector('.search-modal-backdrop')?.addEventListener('click', () => { modal.hidden = true; });
+      // Any other element can open search with data-open-search (e.g. the homepage box).
+      document.querySelectorAll('[data-open-search]').forEach(el => el.addEventListener('click', openSearch));
+      closeBtn?.addEventListener('click', closeSearch);
+      modal.querySelector('.search-modal-backdrop')?.addEventListener('click', closeSearch);
       document.addEventListener('keydown', (e) => {
         if (e.key === '/' && !['INPUT', 'TEXTAREA'].includes((e.target as HTMLElement).tagName)) {
           e.preventDefault(); openSearch();
         }
-        if (e.key === 'Escape') modal.hidden = true;
+        if (e.key === 'Escape') closeSearch();
       });
     }
 
@@ -390,6 +441,8 @@ const currentPath = Astro.url.pathname;
     function init() {
       const steps: [string, () => void][] = [
         ['initThemeToggle',        initThemeToggle],
+        ['initSidebar',            initSidebar],
+        ['initToc',                initToc],
         ['renderMermaid',          renderMermaid],
         ['addCopyButtons',         addCopyButtons],
         ['initQuizzes',            initQuizzes],

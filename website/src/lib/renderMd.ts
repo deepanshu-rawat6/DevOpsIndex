@@ -4,6 +4,7 @@ import remarkGfm from 'remark-gfm';
 import remarkRehype from 'remark-rehype';
 import rehypeExternalLinks from 'rehype-external-links';
 import rehypeStringify from 'rehype-stringify';
+import rehypeSlug from 'rehype-slug';
 import { visit } from 'unist-util-visit';
 
 /**
@@ -48,15 +49,35 @@ function rehypeRewriteMdLinks(section: string, subpath: string) {
   };
 }
 
-export async function renderMd(src: string, section: string, subpath = ''): Promise<string> {
-  if (!src) return '';
+export interface Heading { id: string; text: string; depth: number }
+
+function nodeText(node: any): string {
+  return node.type === 'text' ? node.value : (node.children ?? []).map(nodeText).join('');
+}
+
+/** Rehype plugin: collect h2/h3 (id + text) for the "On this page" TOC. */
+function rehypeCollectHeadings(out: Heading[]) {
+  return () => (tree: any) => {
+    visit(tree, 'element', (node) => {
+      if ((node.tagName === 'h2' || node.tagName === 'h3') && node.properties?.id) {
+        out.push({ id: String(node.properties.id), text: nodeText(node).trim(), depth: Number(node.tagName[1]) });
+      }
+    });
+  };
+}
+
+export async function renderMd(src: string, section: string, subpath = ''): Promise<{ html: string; headings: Heading[] }> {
+  const headings: Heading[] = [];
+  if (!src) return { html: '', headings };
   const file = await unified()
     .use(remarkParse)
     .use(remarkGfm)
     .use(remarkRehype, { allowDangerousHtml: true })
+    .use(rehypeSlug)
+    .use(rehypeCollectHeadings(headings))
     .use(rehypeRewriteMdLinks(section, subpath))
     .use(rehypeExternalLinks, { target: '_blank', rel: ['noopener', 'noreferrer'] })
     .use(rehypeStringify, { allowDangerousHtml: true })
     .process(src);
-  return String(file);
+  return { html: String(file), headings };
 }

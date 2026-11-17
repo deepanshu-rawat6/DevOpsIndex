@@ -35,14 +35,26 @@ const mdRaw = fs.existsSync(mdPath) ? fs.readFileSync(mdPath, 'utf8') : '';
 const fileDir = path.dirname(topic.filePath).replace(/\\/g, '/');
 const subpath = fileDir.includes('/') ? fileDir.split('/').slice(1).join('/') : '';
 
-const html = await renderMd(mdRaw, topic.section, subpath);
+const { html, headings } = await renderMd(mdRaw, topic.section, subpath);
+const showToc = headings.length >= 3;
+const editUrl = `https://github.com/deepanshu-rawat6/DevOpsIndex/edit/master/${topic.filePath}`;
 
 const pageHref = (t: { pageSlug: string; section: string }) =>
   t.pageSlug === t.section ? `/topic/${t.section}` : `/topic/${t.pageSlug}`;
 ---
 
-<BaseLayout title={topic.title}>
-  <div class="max-w-4xl mx-auto">
+<BaseLayout title={topic.title} description={topic.description || undefined}>
+  <div class={showToc ? 'doc-layout' : ''}>
+  {/* Rail comes first in the DOM (shown on the right via CSS order) so unbalanced raw HTML in a doc can't swallow it. */}
+  {showToc && (
+    <aside class="toc-rail hidden xl:block">
+      <div class="toc-title">On this page</div>
+      <nav aria-label="On this page">
+        {headings.map(h => <a href={`#${h.id}`} class={`toc-link depth-${h.depth}`}>{h.text}</a>)}
+      </nav>
+    </aside>
+  )}
+  <div class="max-w-4xl mx-auto min-w-0 w-full">
     <!-- Breadcrumb -->
     <nav class="crumb-trail mb-6">
       <a href="/">Home</a>
@@ -71,6 +83,16 @@ const pageHref = (t: { pageSlug: string; section: string }) =>
       </div>
     )}
 
+    <!-- On this page (collapsed, below xl — the right rail takes over at xl) -->
+    {showToc && (
+      <details class="toc-inline xl:hidden mb-6">
+        <summary>On this page</summary>
+        <nav aria-label="On this page">
+          {headings.map(h => <a href={`#${h.id}`} class={`toc-link depth-${h.depth}`}>{h.text}</a>)}
+        </nav>
+      </details>
+    )}
+
     <!-- Content -->
     <div class="prose max-w-none">
       <Fragment set:html={html} />
@@ -93,5 +115,11 @@ const pageHref = (t: { pageSlug: string; section: string }) =>
         )}
       </div>
     )}
+
+    <p class="mt-6 text-xs" style="color: var(--text-faint)">
+      <a href={editUrl} target="_blank" rel="noopener noreferrer" style="color: inherit">Edit this page on GitHub ↗</a>
+    </p>
+  </div>
+
   </div>
 </BaseLayout>
