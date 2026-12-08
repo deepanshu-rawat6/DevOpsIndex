@@ -40,7 +40,7 @@ The scheduler is built on three abstractions:
 - A pointer to the currently-running G
 - Per-P caches (memory allocator mcache, defer pool)
 
-`GOMAXPROCS` controls how many Ps exist. Default: `runtime.NumCPU()`.
+`GOMAXPROCS` controls how many Ps exist. Default: `runtime.NumCPU()` — or, since Go 1.25 on Linux, the container's cgroup CPU limit if that is lower (see [GOMAXPROCS in containers](#gomaxprocs-in-containers-go-125)).
 
 ```mermaid
 graph TD
@@ -218,7 +218,7 @@ Notable transitions:
 
 ```go
 prev := runtime.GOMAXPROCS(4) // set to 4, returns old value
-fmt.Println(runtime.NumCPU()) // physical core count (not affected by GOMAXPROCS)
+fmt.Println(runtime.NumCPU()) // logical CPUs usable by the process (affinity mask) — not the cgroup CPU limit
 ```
 
 <div class="tab-group">
@@ -229,8 +229,9 @@ fmt.Println(runtime.NumCPU()) // physical core count (not affected by GOMAXPROCS
   </div>
   <div class="tab-panels">
     <div class="tab-panel active" data-tab-panel="cpu">
-      <strong>CPU-bound work:</strong> GOMAXPROCS directly controls parallelism. Set to <code>runtime.NumCPU()</code> (the default) for maximum throughput. More Ps than cores → context switch overhead with no benefit. Less Ps → CPU cores sit idle.
-      <pre><code>// CPU-bound: saturate all cores
+      <strong>CPU-bound work:</strong> GOMAXPROCS directly controls parallelism. Leave it at the default for maximum throughput — <code>runtime.NumCPU()</code>, or the container's CPU limit on Go 1.25+. More Ps than cores → context switch overhead with no benefit. Less Ps → CPU cores sit idle.
+      <pre><code>// CPU-bound: saturate all cores (bare metal / VM).
+// In a container, don't do this — it overrides Go 1.25's cgroup-aware default.
 runtime.GOMAXPROCS(runtime.NumCPU())</code></pre>
     </div>
     <div class="tab-panel" data-tab-panel="io">
@@ -242,6 +243,44 @@ runtime.GOMAXPROCS(runtime.NumCPU())</code></pre>
 runtime.GOMAXPROCS(1)</code></pre>
     </div>
   </div>
+</div>
+
+### GOMAXPROCS in containers (Go 1.25+)
+
+A Kubernetes CPU limit is not a CPU *count*: `limits.cpu: 2` becomes a cgroup bandwidth quota (`cpu.max = 200000 100000` — 200 ms of CPU per 100 ms period), and the container can still run on every core of the node. Before Go 1.25, the runtime ignored that quota and set `GOMAXPROCS` to the node's core count. On a 64-core node, a pod limited to 2 CPUs got 64 Ps, so up to 64 threads burned the 200 ms budget in about 3 ms of wall time — then the whole container was **throttled** for the remaining ~97 ms of the period. That showed up as p99 latency spikes, and is why `uber-go/automaxprocs` became standard.
+
+```mermaid
+graph TD
+    classDef bad  fill:#e74c3c,stroke:#c0392b,color:#fff
+    classDef good fill:#2ecc71,stroke:#27ae60,color:#000
+    classDef info fill:#3498db,stroke:#2980b9,color:#fff
+
+    POD["Pod: limits.cpu = 2 on a 64-core node"]:::info
+    POD --> CG["cgroup v2 cpu.max = 200000 100000 (2 CPUs of time per period)"]:::info
+    CG --> OLD["Go ≤ 1.24: GOMAXPROCS = NumCPU = 64"]:::bad
+    CG --> NEW["Go 1.25+: GOMAXPROCS = min(NumCPU, ceil(limit)) = 2"]:::good
+    OLD --> T["64 Ps run in parallel, quota spent in ~3ms, throttled ~97ms of every 100ms, p99 spikes"]:::bad
+    NEW --> OK["2 Ps, quota spread across the period, no throttling cliff"]:::good
+```
+
+Go 1.25 changed the default on Linux:
+
+- At startup the runtime reads the cgroup CPU bandwidth limit (v1 or v2). If it is lower than the logical CPU count, `GOMAXPROCS` defaults to the limit, **rounded up** (a 2.5-CPU limit → 3), with a floor of 2.
+- The runtime **re-checks periodically** and adjusts `GOMAXPROCS` if the limit or the CPU affinity mask changes (e.g. after an in-place pod resize).
+- It reads the **limit**, not the **request** — a pod with `requests.cpu: 2` and no limit still gets `NumCPU`.
+- Setting `GOMAXPROCS` yourself (env var or `runtime.GOMAXPROCS(n)`) disables both behaviours. `runtime.SetDefaultGOMAXPROCS()` restores the automatic value.
+- It only applies when the module's `go.mod` says `go 1.25` or later. Opt out with `GODEBUG=containermaxprocs=0` (ignore cgroup limit) or `updatemaxprocs=0` (no periodic updates).
+
+```go
+// Go 1.25+: usually nothing to do — remove automaxprocs once go.mod says go 1.25.
+fmt.Println(runtime.NumCPU())      // 64 — node cores (or affinity mask)
+fmt.Println(runtime.GOMAXPROCS(0)) // 2  — derived from the cgroup CPU limit
+```
+
+<div class="quiz-card">
+  <p class="quiz-q">A Go 1.25 service runs in a pod with <code>requests.cpu: 1</code> and <code>limits.cpu: 1.5</code> on a 32-core node. What does <code>GOMAXPROCS</code> default to, and what would it have been on Go 1.24 without automaxprocs?</p>
+  <button class="quiz-reveal">Reveal answer</button>
+  <div class="quiz-a" hidden>Go 1.25 reads the cgroup limit (1.5 CPUs) and rounds up, so GOMAXPROCS = 2 — the request plays no part. On Go 1.24 it would have been 32 (the node's core count), letting 32 threads drain the 150 ms-per-period quota almost instantly and get throttled for the rest of each period.</div>
 </div>
 
 ## Visualizing Scheduler Decisions

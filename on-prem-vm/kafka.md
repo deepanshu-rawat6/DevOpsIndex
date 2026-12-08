@@ -1,6 +1,6 @@
 # Apache Kafka — VM Cluster Setup
 
-Three-broker Kafka cluster on bare-metal VMs: ZooKeeper quorum, broker configuration, topic management, producer/consumer tuning, JVM G1GC, JMX Prometheus monitoring, and MirrorMaker 2 for cross-datacenter replication.
+Three-node Kafka 4.x cluster on bare-metal VMs in KRaft mode (no ZooKeeper): controller quorum, broker configuration, topic management, producer/consumer tuning, JVM G1GC, JMX Prometheus monitoring, and MirrorMaker 2 for cross-datacenter replication.
 
 <div class="quiz-progress" data-quiz-progress>
   <span class="quiz-progress-label">0/0 checks</span>
@@ -11,35 +11,36 @@ Three-broker Kafka cluster on bare-metal VMs: ZooKeeper quorum, broker configura
 
 ## Cluster Architecture
 
+Kafka 4.x runs **only in KRaft mode** — ZooKeeper support was removed in 4.0 (March 2025). On a 3-node cluster every node runs in *combined* mode: one JVM is both a broker (serving clients and replicating partitions) and a controller (a voter in the Raft quorum that owns cluster metadata).
+
 ```mermaid
 graph TD
-    classDef zk fill:#f39c12,stroke:#d68910,color:#fff
+    classDef ctrl fill:#f39c12,stroke:#d68910,color:#fff
     classDef broker fill:#3498db,stroke:#2980b9,color:#fff
     classDef producer fill:#27ae60,stroke:#1e8449,color:#fff
     classDef consumer fill:#9b59b6,stroke:#7d3c98,color:#fff
 
-    subgraph "ZooKeeper Quorum (ports 2181/2888/3888)"
-        ZK1["ZK-1 (10.0.0.1)"]:::zk
-        ZK2["ZK-2 (10.0.0.2)"]:::zk
-        ZK3["ZK-3 (10.0.0.3)"]:::zk
-        ZK1 --- ZK2
-        ZK2 --- ZK3
-        ZK1 --- ZK3
+    subgraph N1["Node 1 (10.0.0.1) node.id=1"]
+        C1["Controller (Raft voter) :9094"]:::ctrl
+        B1["Broker :9092 client / :9093 replication"]:::broker
+    end
+    subgraph N2["Node 2 (10.0.0.2) node.id=2"]
+        C2["Controller (Raft voter) :9094"]:::ctrl
+        B2["Broker :9092 / :9093"]:::broker
+    end
+    subgraph N3["Node 3 (10.0.0.3) node.id=3"]
+        C3["Controller (Raft voter) :9094"]:::ctrl
+        B3["Broker :9092 / :9093"]:::broker
     end
 
-    subgraph "Kafka Brokers (port 9092/9093)"
-        B1["Broker 1 (10.0.0.1)\nbroker.id=1"]:::broker
-        B2["Broker 2 (10.0.0.2)\nbroker.id=2"]:::broker
-        B3["Broker 3 (10.0.0.3)\nbroker.id=3"]:::broker
-    end
+    C1 <-->|"Raft: __cluster_metadata"| C2
+    C2 <-->|"Raft"| C3
+    C1 <-->|"Raft"| C3
+    C1 -.->|"metadata fetch"| B1 & B2 & B3
 
-    ZK1 --> B1
-    ZK2 --> B2
-    ZK3 --> B3
-
-    P["Producers\n(port 9092)"]:::producer --> B1
+    P["Producers (port 9092)"]:::producer --> B1
     P --> B2
-    C["Consumers\n(port 9092)"]:::consumer --> B1
+    C["Consumers (port 9092)"]:::consumer --> B1
     C --> B3
 
     B1 <-->|"replication :9093"| B2
@@ -47,15 +48,15 @@ graph TD
     B1 <-->|"replication :9093"| B3
 ```
 
-**Why co-locate ZooKeeper with brokers on small clusters:** For a 3-node cluster, running ZooKeeper on the same VMs avoids needing 3 additional hosts. Ensure ZooKeeper data is on a separate disk from Kafka log data to prevent I/O contention. For clusters > 10 brokers, dedicated ZooKeeper hosts are recommended.
+**Combined vs dedicated controllers:** combined mode is fine for small clusters (3–5 nodes) — it's the KRaft equivalent of co-locating ZooKeeper with brokers, without a second system to run. For larger clusters (roughly 10+ brokers) or strict latency SLOs, run 3 (or 5) **dedicated** controller nodes (`process.roles=controller`) so a broker under heavy load or a long GC pause can't stall metadata operations. Put `metadata.log.dir` on a different disk from `log.dirs` either way.
 
-**KRaft note:** Kafka 3.3+ supports KRaft mode (ZooKeeper-less). For new clusters on Kafka ≥ 3.6, prefer KRaft — it eliminates the ZooKeeper dependency and reduces operational complexity. This guide covers both modes.
+**Coming from ZooKeeper?** An existing ZooKeeper-based cluster cannot be upgraded to 4.x in place — see [§5 Migrating a legacy ZooKeeper cluster](#5-migrating-a-legacy-zookeeper-cluster).
 
 ---
 
 ## 1. Prerequisites
 
-Ubuntu 22.04 / Debian 12 on all three VMs. Java 17 (LTS) is required.
+Ubuntu 24.04 / Debian 12 on all three VMs. Kafka 4.x brokers require Java 17 or newer (Java 11 support for brokers was dropped in 4.0; Java 8 is gone entirely).
 
 ```bash
 # Install Java 17 (all brokers)
@@ -70,7 +71,7 @@ java -version
 useradd -r -s /sbin/nologin kafka
 
 # Download Kafka (adjust version as needed)
-KAFKA_VERSION=3.7.0
+KAFKA_VERSION=4.4.0     # 4.x = KRaft only; check kafka.apache.org/downloads for the latest
 SCALA_VERSION=2.13
 wget https://downloads.apache.org/kafka/${KAFKA_VERSION}/kafka_${SCALA_VERSION}-${KAFKA_VERSION}.tgz
 tar -xzf kafka_${SCALA_VERSION}-${KAFKA_VERSION}.tgz -C /opt/
@@ -78,8 +79,8 @@ ln -s /opt/kafka_${SCALA_VERSION}-${KAFKA_VERSION} /opt/kafka
 chown -R kafka:kafka /opt/kafka
 
 # Create data directories (use a dedicated disk for kafka-logs)
-mkdir -p /data/kafka-logs /data/zookeeper
-chown -R kafka:kafka /data/kafka-logs /data/zookeeper
+mkdir -p /data/kafka-logs /data/kraft-metadata
+chown -R kafka:kafka /data/kafka-logs /data/kraft-metadata
 ```
 
 OS tuning — apply on all nodes before starting any services:
@@ -111,7 +112,7 @@ EOF
 
 ## 2. Firewall Rules
 
-Open ports between all cluster nodes. Clients only need port 9092.
+Open ports between all cluster nodes. Clients only need port 9092; 9093 carries replication between brokers and 9094 the KRaft controller quorum.
 
 <div class="tab-group">
   <div class="tab-buttons">
@@ -123,13 +124,11 @@ Open ports between all cluster nodes. Clients only need port 9092.
     <div class="tab-panel active" data-tab-panel="fw-ufw">
 
 ```bash
-# On every broker — allow all 3 nodes to reach ZK and broker ports
+# On every node — 9092 clients, 9093 inter-broker replication, 9094 KRaft controller quorum
 for PEER in 10.0.0.1 10.0.0.2 10.0.0.3; do
   ufw allow from $PEER to any port 9092 proto tcp comment "Kafka client"
   ufw allow from $PEER to any port 9093 proto tcp comment "Kafka replication"
-  ufw allow from $PEER to any port 2181 proto tcp comment "ZooKeeper client"
-  ufw allow from $PEER to any port 2888 proto tcp comment "ZooKeeper follower"
-  ufw allow from $PEER to any port 3888 proto tcp comment "ZooKeeper election"
+  ufw allow from $PEER to any port 9094 proto tcp comment "KRaft controller"
 done
 ufw reload
 ```
@@ -138,9 +137,9 @@ ufw reload
     <div class="tab-panel" data-tab-panel="fw-firewalld">
 
 ```bash
-# On every broker
+# On every node
 for PEER in 10.0.0.1/32 10.0.0.2/32 10.0.0.3/32; do
-  for PORT in 9092 9093 2181 2888 3888; do
+  for PORT in 9092 9093 9094; do
     firewall-cmd --permanent --add-rich-rule="rule family=ipv4 source address=$PEER port protocol=tcp port=$PORT accept"
   done
 done
@@ -151,9 +150,9 @@ firewall-cmd --reload
     <div class="tab-panel" data-tab-panel="fw-iptables">
 
 ```bash
-# On every broker
+# On every node
 for PEER in 10.0.0.1 10.0.0.2 10.0.0.3; do
-  for PORT in 9092 9093 2181 2888 3888; do
+  for PORT in 9092 9093 9094; do
     iptables -A INPUT -s $PEER/32 -p tcp --dport $PORT -j ACCEPT
   done
 done
@@ -167,97 +166,58 @@ iptables-save > /etc/iptables/rules.v4
 **Connection check — verify before continuing:**
 
 ```bash
-# From broker-2: check ZooKeeper on broker-1
-nc -zv 10.0.0.1 2181
-# From broker-2: check Kafka listener on broker-1
-nc -zv 10.0.0.1 9092
+# From node-2: check the controller port on node-1 (nothing listens yet — expect "refused", not a timeout)
+nc -zv 10.0.0.1 9094
+# A timeout means a firewall is dropping packets; "connection refused" means the path is open.
 ```
 
 ---
 
-## 3. ZooKeeper Configuration
+## 3. KRaft Configuration
 
-Each ZK node needs its own `myid` file and a shared `zoo.cfg`:
+KRaft needs three things that ZooKeeper used to provide: a **cluster ID**, a fixed set of **controller voters**, and **formatted storage** that records both.
 
-```bash
-# On broker-1: myid = 1
-echo 1 > /data/zookeeper/myid
-# On broker-2: myid = 2
-echo 2 > /data/zookeeper/myid
-# On broker-3: myid = 3
-echo 3 > /data/zookeeper/myid
+```mermaid
+sequenceDiagram
+    participant Admin
+    participant N1 as Node 1
+    participant N2 as Node 2
+    participant N3 as Node 3
+
+    Admin->>Admin: kafka-storage.sh random-uuid (once)
+    Admin->>N1: kafka-storage.sh format -t UUID -c server.properties
+    Admin->>N2: format with the same UUID
+    Admin->>N3: format with the same UUID
+    Note over N1,N3: each data dir now holds meta.properties (cluster.id, node.id)
+    Admin->>N1: systemctl start kafka
+    Admin->>N2: systemctl start kafka
+    Admin->>N3: systemctl start kafka
+    N1->>N2: VoteRequest (Raft election)
+    N3->>N1: Vote granted
+    Note over N1: quorum leader = active controller
+    N1-->>N2: metadata log replicated
+    N1-->>N3: metadata log replicated
+    Note over N1,N3: brokers register, partitions can be created
 ```
 
-`/opt/kafka/config/zookeeper.properties` (same file on all nodes):
+`/opt/kafka/config/server.properties` — the same file on each node, changing only `node.id` and `advertised.listeners`:
 
 ```properties
-tickTime=2000
-initLimit=10
-syncLimit=5
-dataDir=/data/zookeeper
-clientPort=2181
-maxClientCnxns=0
-autopurge.snapRetainCount=3
-autopurge.purgeInterval=24
-
-# Quorum peers
-server.1=10.0.0.1:2888:3888
-server.2=10.0.0.2:2888:3888
-server.3=10.0.0.3:2888:3888
-```
-
-Systemd unit for ZooKeeper (`/etc/systemd/system/zookeeper.service`):
-
-```ini
-[Unit]
-Description=Apache ZooKeeper
-After=network.target
-
-[Service]
-Type=simple
-User=kafka
-ExecStart=/opt/kafka/bin/zookeeper-server-start.sh /opt/kafka/config/zookeeper.properties
-ExecStop=/opt/kafka/bin/zookeeper-server-stop.sh
-Restart=on-failure
-RestartSec=10
-LimitNOFILE=1000000
-
-[Install]
-WantedBy=multi-user.target
-```
-
-```bash
-systemctl daemon-reload
-systemctl enable --now zookeeper
-
-# Verify quorum formed (on any node)
-echo ruok | nc localhost 2181   # should return: imok
-echo mntr | nc localhost 2181 | grep zk_server_state
-# Should show: leader on one node, follower on the others
-```
-
----
-
-## 4. Broker Configuration
-
-`/opt/kafka/config/server.properties` — key settings per broker:
-
-```properties
-# --- Identity (change per broker) ---
-broker.id=1                             # 1, 2, 3 on respective nodes
-advertised.listeners=PLAINTEXT://10.0.0.1:9092   # this broker's IP
+# --- Roles & identity (change node.id per node) ---
+process.roles=broker,controller
+node.id=1                                  # 1, 2, 3 on respective nodes
+controller.quorum.voters=1@10.0.0.1:9094,2@10.0.0.2:9094,3@10.0.0.3:9094
 
 # --- Listeners ---
-listeners=PLAINTEXT://:9092,REPLICATION://:9093
-listener.security.protocol.map=PLAINTEXT:PLAINTEXT,REPLICATION:PLAINTEXT
+listeners=PLAINTEXT://:9092,REPLICATION://:9093,CONTROLLER://:9094
+advertised.listeners=PLAINTEXT://10.0.0.1:9092,REPLICATION://10.0.0.1:9093   # this node's IP
+listener.security.protocol.map=PLAINTEXT:PLAINTEXT,REPLICATION:PLAINTEXT,CONTROLLER:PLAINTEXT
 inter.broker.listener.name=REPLICATION
+controller.listener.names=CONTROLLER
 
-# --- ZooKeeper ---
-zookeeper.connect=10.0.0.1:2181,10.0.0.2:2181,10.0.0.3:2181
-zookeeper.connection.timeout.ms=18000
-
-# --- Log storage ---
+# --- Storage ---
 log.dirs=/data/kafka-logs
+metadata.log.dir=/data/kraft-metadata      # Raft metadata log; separate disk if possible
 num.recovery.threads.per.data.dir=4
 
 # --- Replication defaults ---
@@ -280,12 +240,34 @@ socket.receive.buffer.bytes=102400
 socket.request.max.bytes=104857600
 ```
 
-Systemd unit for Kafka broker (`/etc/systemd/system/kafka.service`):
+Format storage — **once per node, before first start**:
+
+```bash
+# On node-1 only: generate the cluster ID and copy it to the other nodes
+CLUSTER_ID=$(/opt/kafka/bin/kafka-storage.sh random-uuid)
+echo "$CLUSTER_ID"
+
+# On every node, with the same CLUSTER_ID
+sudo -u kafka /opt/kafka/bin/kafka-storage.sh format \
+  -t "$CLUSTER_ID" \
+  -c /opt/kafka/config/server.properties
+# Writes meta.properties into log.dirs and metadata.log.dir.
+# Re-running on a formatted dir fails unless you pass --ignore-formatted — never re-format a live node.
+```
+
+**Static vs dynamic quorum:** `controller.quorum.voters` (above) fixes the voter set in config — simple, and fine when the controllers never change. Since Kafka 3.9 (KIP-853) you can instead use `controller.quorum.bootstrap.servers` and format with `--initial-controllers` / `--standalone`, which lets you add or remove controllers later with `kafka-metadata-quorum.sh add-controller` / `remove-controller` without a full-cluster restart. Choose dynamic if you expect to replace controller hosts.
+
+---
+
+## 4. Broker Service
+
+Systemd unit (`/etc/systemd/system/kafka.service`) — one per node; there is no separate ZooKeeper service anymore:
 
 ```ini
 [Unit]
-Description=Apache Kafka Broker
-After=zookeeper.service
+Description=Apache Kafka (KRaft, broker+controller)
+After=network-online.target
+Wants=network-online.target
 
 [Service]
 Type=simple
@@ -306,44 +288,48 @@ WantedBy=multi-user.target
 systemctl daemon-reload
 systemctl enable --now kafka
 
-# Verify all 3 brokers registered with ZooKeeper
+# Verify the controller quorum
+/opt/kafka/bin/kafka-metadata-quorum.sh --bootstrap-server 10.0.0.1:9092 describe --status
+# LeaderId: 1 (or 2/3), CurrentVoters: [1,2,3], HighWatermark advancing
+
+/opt/kafka/bin/kafka-metadata-quorum.sh --bootstrap-server 10.0.0.1:9092 describe --replication
+# Every voter's Lag should be 0 or close to it
+
+# Verify all 3 brokers registered
 /opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server 10.0.0.1:9092 | grep "id:"
-# Should show brokers 1, 2, 3
 ```
 
-**JVM heap sizing rule:** Set `Xms = Xmx` to avoid heap resize pauses. For a broker with 32 GB RAM: use 6–8 GB for heap, leave the rest for the OS page cache. The page cache is more valuable than a large heap for Kafka throughput.
+**JVM heap sizing rule:** Set `Xms = Xmx` to avoid heap resize pauses. For a node with 32 GB RAM: use 6–8 GB for heap, leave the rest for the OS page cache. The page cache is more valuable than a large heap for Kafka throughput. In combined mode the controller shares this heap, but its metadata footprint is small (tens to hundreds of MB, even for large clusters).
+
+<div class="quiz-card">
+  <p class="quiz-q">In a 3-node combined-mode KRaft cluster, node 2 is down for maintenance. Can you still create a topic? What if node 3 also fails?</p>
+  <button class="quiz-reveal">Reveal answer</button>
+  <div class="quiz-a" hidden>With one node down, 2 of 3 controller voters remain — a Raft majority — so the quorum still has a leader and metadata changes like topic creation succeed. With two nodes down, only 1 of 3 voters is left, so there's no majority: the metadata log can't commit, and topic creation, leader elections and broker registration all stall. Partitions whose leader is still alive keep serving reads and writes, but anything that needs a metadata change waits until a second voter returns.</div>
+</div>
 
 ---
 
-## 5. KRaft Mode (Alternative — Kafka 3.3+)
+## 5. Migrating a Legacy ZooKeeper Cluster
 
-KRaft replaces ZooKeeper with a built-in Raft consensus layer. Simpler to operate; no ZK processes to manage.
+Many existing clusters still run ZooKeeper mode on Kafka 3.x. Kafka 4.x can't read ZooKeeper metadata, so the migration has to happen **on a 3.x bridge release first** (3.9 is the last and best-supported one):
 
-```bash
-# Generate a cluster UUID (once, shared across all nodes)
-CLUSTER_UUID=$(/opt/kafka/bin/kafka-storage.sh random-uuid)
-echo "Cluster UUID: $CLUSTER_UUID"
+```mermaid
+graph LR
+    classDef zk   fill:#f39c12,stroke:#d68910,color:#fff
+    classDef mig  fill:#3498db,stroke:#2980b9,color:#fff
+    classDef done fill:#2ecc71,stroke:#27ae60,color:#000
+    classDef bad  fill:#e74c3c,stroke:#c0392b,color:#fff
 
-# Format storage on each node (same UUID, different node ID)
-/opt/kafka/bin/kafka-storage.sh format \
-  -t "$CLUSTER_UUID" \
-  -c /opt/kafka/config/kraft/server.properties
+    A["Kafka 3.x on ZooKeeper"]:::zk --> B["Rolling upgrade to 3.9 (still ZK)"]:::zk
+    B --> C["Deploy 3 KRaft controllers with zookeeper.metadata.migration.enable=true"]:::mig
+    C --> D["Roll brokers with migration enabled: metadata copied ZK to KRaft (dual-write)"]:::mig
+    D --> E["Roll brokers into KRaft mode, remove zookeeper.connect"]:::mig
+    E --> F["Finalize: remove migration flags from controllers, decommission ZooKeeper"]:::done
+    F --> G["Rolling upgrade to 4.x"]:::done
+    A -.->|"direct upgrade to 4.x"| X["Not possible: 4.x has no ZooKeeper code"]:::bad
 ```
 
-`/opt/kafka/config/kraft/server.properties` (per-node, change `node.id`):
-
-```properties
-process.roles=broker,controller
-node.id=1                          # 1, 2, 3 per node
-controller.quorum.voters=1@10.0.0.1:9093,2@10.0.0.2:9093,3@10.0.0.3:9093
-
-listeners=PLAINTEXT://:9092,CONTROLLER://:9093
-advertised.listeners=PLAINTEXT://10.0.0.1:9092
-inter.broker.listener.name=PLAINTEXT
-controller.listener.names=CONTROLLER
-
-log.dirs=/data/kafka-logs
-```
+Until the finalize step you can roll back to ZooKeeper; after it, you can't. Clusters older than 3.4 (or on ZooKeeper older than 3.8) need an intermediate upgrade before they can reach 3.9 — follow the "Upgrading" section of the Kafka docs for your exact starting version.
 
 ---
 
@@ -481,30 +467,30 @@ Replicated topics appear in DR with prefix `primary.events` (the source cluster 
   <div class="stepper-panels">
     <div class="stepper-panel active">
 
-**Step 1. Start ZooKeeper on all 3 nodes**
+**Step 1. Format storage on all 3 nodes**
 
-Start ZooKeeper simultaneously on all nodes. ZooKeeper cannot form a quorum until a majority (2 of 3) are up. Verify with `echo ruok | nc localhost 2181` on each.
-
-    </div>
-    <div class="stepper-panel">
-
-**Step 2. Verify ZooKeeper quorum**
-
-```bash
-echo mntr | nc localhost 2181 | grep zk_server_state
-```
-One node should report `leader`, two should report `follower`. If all three show `leader` or errors, check `myid` files and `server.X` lines in `zoo.cfg`.
+Generate one cluster ID and run `kafka-storage.sh format` with it on every node (see §3). A node formatted with a different cluster ID will refuse to join — `meta.properties` must match.
 
     </div>
     <div class="stepper-panel">
 
-**Step 3. Start Kafka brokers**
-
-Start Kafka on all 3 nodes. Brokers register with ZooKeeper and elect a controller (one broker becomes cluster controller).
+**Step 2. Start Kafka on all 3 nodes and verify the quorum**
 
 ```bash
 systemctl start kafka
-journalctl -u kafka -f   # watch logs; look for "started (kafka.server.KafkaServer)"
+/opt/kafka/bin/kafka-metadata-quorum.sh --bootstrap-server 10.0.0.1:9092 describe --status
+```
+The controllers can't elect a leader until a majority (2 of 3) are up. Expect `LeaderId` set and `CurrentVoters: [1,2,3]`. If the command hangs, check port 9094 between nodes and that `controller.quorum.voters` is identical everywhere.
+
+    </div>
+    <div class="stepper-panel">
+
+**Step 3. Confirm brokers registered with the active controller**
+
+Each broker registers with the active controller over the controller listener and fetches the `__cluster_metadata` log before it starts serving.
+
+```bash
+journalctl -u kafka -f   # look for "Kafka Server started" and "Transitioning from RECOVERY to RUNNING"
 ```
 
     </div>
@@ -550,17 +536,17 @@ journalctl -u kafka -f   # watch logs; look for "started (kafka.server.KafkaServ
 - [ ] `kafka` OS user created (no login shell)
 - [ ] Kafka downloaded and extracted to `/opt/kafka`
 - [ ] Dedicated disk mounted for `/data/kafka-logs`
-- [ ] `/data/zookeeper` on separate disk from Kafka logs
+- [ ] `/data/kraft-metadata` (metadata.log.dir) on a separate disk from Kafka logs if possible
 - [ ] OS sysctl tuning applied (`vm.swappiness=1`, TCP buffer sizes)
 - [ ] Open file limit set to 1,000,000 for `kafka` user
-- [ ] Firewall rules open: 9092, 9093, 2181, 2888, 3888 between all nodes
-- [ ] `myid` file written correctly on each ZK node (1, 2, 3)
-- [ ] `zoo.cfg` lists all 3 `server.X=` entries with correct IPs
-- [ ] ZooKeeper quorum verified (`echo ruok | nc localhost 2181`)
-- [ ] `server.properties` has correct `broker.id` per node
+- [ ] Firewall rules open: 9092, 9093, 9094 between all nodes
+- [ ] One cluster ID generated; `kafka-storage.sh format` run on every node with it
+- [ ] `controller.quorum.voters` identical on all nodes
+- [ ] Quorum verified (`kafka-metadata-quorum.sh describe --status` shows a leader and 3 voters)
+- [ ] `server.properties` has correct `node.id` per node
 - [ ] `advertised.listeners` set to this node's routable IP
 - [ ] `default.replication.factor=3` and `min.insync.replicas=2` set
-- [ ] Kafka broker registered in ZooKeeper (broker-api-versions check)
+- [ ] All brokers registered (broker-api-versions check)
 - [ ] Test topic created with RF=3 and ISR=[1,2,3] on all partitions
 - [ ] JMX Prometheus agent configured and scraping on port 7071
 - [ ] `UnderReplicatedPartitions` alert configured in Prometheus

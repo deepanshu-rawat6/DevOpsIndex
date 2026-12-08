@@ -15,17 +15,18 @@ Running Kafka as a `StatefulSet` on Kubernetes — broker identity, PVC binding,
 graph TD
     subgraph K8S["Kubernetes (GKE)"]
         STRIMZI["Strimzi Operator<br>manages Kafka cluster lifecycle"]
-        subgraph KAFKA["Kafka Cluster (StatefulSet)"]
+        subgraph CTRL["KafkaNodePool: controllers (role: controller)"]
+            C0["my-kafka-controllers-0<br>Raft voter"]
+            C1["my-kafka-controllers-1<br>Raft voter (active controller)"]
+            C2["my-kafka-controllers-2<br>Raft voter"]
+        end
+        subgraph KAFKA["KafkaNodePool: brokers (role: broker)"]
             B0["kafka-0 (broker)<br>leader for partitions: 0,3,6"]
             B1["kafka-1 (broker)<br>leader for partitions: 1,4,7"]
             B2["kafka-2 (broker)<br>leader for partitions: 2,5,8"]
         end
-        subgraph ZK["ZooKeeper (or KRaft)"]
-            Z0["zookeeper-0"]
-            Z1["zookeeper-1"]
-            Z2["zookeeper-2"]
-        end
-        STRIMZI --> KAFKA & ZK
+        STRIMZI --> CTRL & KAFKA
+        C1 -.->|"__cluster_metadata"| B0 & B1 & B2
         PVC_B0["PVC: data-kafka-0<br>500Gi"]
         PVC_B1["PVC: data-kafka-1<br>500Gi"]
         PVC_B2["PVC: data-kafka-2<br>500Gi"]
@@ -36,6 +37,10 @@ graph TD
     PROD["Producer"] --> B0 & B1 & B2
     B0 & B1 & B2 --> CONS["Consumer Groups"]
 ```
+
+**No ZooKeeper.** Strimzi 0.46+ supports only KRaft clusters (and Kafka 4.x has no ZooKeeper mode at all). Cluster metadata lives in a Raft quorum of controller pods defined by a `KafkaNodePool` with `roles: [controller]`; brokers are a second node pool. Small clusters can use one pool with `roles: [controller, broker]`.
+
+**Pod names here are simplified.** Strimzi names pods `<cluster>-<pool>-<id>` (e.g. `my-kafka-brokers-0`) and, since 0.35, manages them through its own `StrimziPodSet` resource rather than a Kubernetes `StatefulSet`. The guarantees this guide relies on are the same either way — stable pod name, stable DNS through a headless Service, and a PVC bound to that identity — so the StatefulSet explanations below apply; with StatefulSet-based Helm charts they apply literally.
 
 <div class="quiz-card">
   <p class="quiz-q">kafka-1's pod gets deleted and Kubernetes reschedules it. Does it come back as "kafka-1" attached to PVC data-kafka-1, or as a fresh, differently-named pod with an empty volume?</p>
@@ -150,22 +155,23 @@ enable.idempotence: true  # exactly-once semantics
 
 ```mermaid
 sequenceDiagram
-    participant ZK2 as ZooKeeper
+    participant CTRL as Active KRaft controller
     participant B0_2 as kafka-0 (was leader)
     participant B1_2 as kafka-1 (ISR replica)
     participant CONT as Strimzi Operator
 
     Note over B0_2: kafka-0 crashes (node failure or OOM)
-    B0_2--xZK2: ZooKeeper session expires (6s default)
-    ZK2->>ZK2: partition 0 has no leader
-    ZK2->>B1_2: Elect kafka-1 as partition 0 leader
+    B0_2--xCTRL: heartbeats stop (broker.session.timeout.ms, 9s default)
+    CTRL->>CTRL: fence kafka-0, partition 0 needs a leader
+    CTRL->>CTRL: pick kafka-1 from ISR, append to __cluster_metadata
+    CTRL-->>B1_2: metadata update: you lead partition 0
     B1_2->>B1_2: Becomes leader for partition 0
-    Note over B1_2: Producers/consumers reconnect to new leader
+    Note over B1_2: Producers/consumers refresh metadata, reconnect to new leader
 
-    Note over CONT: kafka-0 recovers
-    CONT->>B0_2: kafka-0 starts as follower
+    Note over CONT: kafka-0 pod restarted, same PVC
+    CONT->>B0_2: kafka-0 starts, registers with controller, unfenced
     B0_2->>B1_2: Fetch from leader, catch up
-    B0_2->>ZK2: Joins ISR after catching up
+    B1_2->>CTRL: kafka-0 caught up, expand ISR
 ```
 
 Step through the same failover as discrete stages:
@@ -176,13 +182,13 @@ Step through the same failover as discrete stages:
       <strong>1. Stable.</strong> kafka-0 is leader for partition 0; kafka-1 is an ISR replica, fully caught up.
     </div>
     <div class="stepper-panel">
-      <strong>2. kafka-0 crashes.</strong> Node failure or OOM kill. Its ZooKeeper session expires after the default 6s timeout.
+      <strong>2. kafka-0 crashes.</strong> Node failure or OOM kill. It stops heartbeating to the active KRaft controller; after <code>broker.session.timeout.ms</code> (9s default) the controller fences it.
     </div>
     <div class="stepper-panel">
-      <strong>3. New leader elected.</strong> ZooKeeper sees partition 0 has no leader and elects kafka-1 — the ISR replica — as the new leader. Producers and consumers reconnect to it.
+      <strong>3. New leader elected.</strong> The controller picks kafka-1 — an ISR replica — as partition 0's leader and writes that decision to the <code>__cluster_metadata</code> log. Brokers apply it; producers and consumers refresh metadata and reconnect to kafka-1.
     </div>
     <div class="stepper-panel">
-      <strong>4. kafka-0 recovers.</strong> The Strimzi operator brings kafka-0 back up. It rejoins the cluster as a follower, not automatically as leader again.
+      <strong>4. kafka-0 recovers.</strong> The Strimzi operator brings kafka-0 back up on the same PVC. It re-registers with the controller, is unfenced, and rejoins as a follower — not automatically as leader again (preferred-leader election moves leadership back later if <code>auto.leader.rebalance.enable</code> is on).
     </div>
     <div class="stepper-panel">
       <strong>5. Catch-up and rejoin.</strong> kafka-0 fetches from the new leader (kafka-1) until caught up, then rejoins the ISR.
@@ -208,15 +214,64 @@ Step through the same failover as discrete stages:
 
 ## Strimzi Kafka Cluster YAML
 
+With KRaft, sizing and storage move out of the `Kafka` resource and into `KafkaNodePool` resources — one per role (or one combined pool for small clusters):
+
+```mermaid
+graph LR
+    K["Kafka: my-kafka<br>listeners, config, version"] --> NPC["KafkaNodePool: controllers<br>roles: controller, replicas: 3, 20Gi"]
+    K --> NPB["KafkaNodePool: brokers<br>roles: broker, replicas: 3, 500Gi"]
+    NPC --> PC["StrimziPodSet → controller pods + PVCs"]
+    NPB --> PB["StrimziPodSet → broker pods + PVCs"]
+```
+
 ```yaml
-apiVersion: kafka.strimzi.io/v1beta2
+# Recent Strimzi releases serve kafka.strimzi.io/v1. On older 0.46–0.48 releases use
+# kafka.strimzi.io/v1beta2 and add the annotations
+# strimzi.io/kraft: enabled and strimzi.io/node-pools: enabled to the Kafka resource.
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaNodePool
+metadata:
+  name: controllers
+  labels:
+    strimzi.io/cluster: my-kafka
+spec:
+  replicas: 3
+  roles: [controller]
+  storage:
+    type: persistent-claim
+    size: 20Gi                     # metadata log only — small
+    class: premium-rwo
+  resources:
+    requests: { memory: 2Gi, cpu: 500m }
+    limits:   { memory: 2Gi }
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaNodePool
+metadata:
+  name: brokers
+  labels:
+    strimzi.io/cluster: my-kafka
+spec:
+  replicas: 3
+  roles: [broker]
+  storage:
+    type: persistent-claim
+    size: 500Gi
+    class: premium-rwo             # GKE SSD storage class
+  resources:
+    requests: { memory: 8Gi, cpu: 2 }
+    limits:   { memory: 16Gi, cpu: 4 }
+  jvmOptions:
+    -Xms: 4096m
+    -Xmx: 4096m
+---
+apiVersion: kafka.strimzi.io/v1
 kind: Kafka
 metadata:
   name: my-kafka
 spec:
   kafka:
-    version: 3.6.0
-    replicas: 3
+    version: 4.3.0                 # must be a Kafka version your Strimzi release supports
     listeners:
       - name: plain
         port: 9092
@@ -234,28 +289,19 @@ spec:
       min.insync.replicas: 2
       log.retention.hours: 168       # 7 days retention
       log.segment.bytes: 1073741824  # 1GB segments
-    storage:
-      type: persistent-claim
-      size: 500Gi
-      class: premium-rwo             # GKE SSD storage class
-    resources:
-      requests:
-        memory: 8Gi
-        cpu: 2
-      limits:
-        memory: 16Gi
-        cpu: 4
-    jvmOptions:
-      -Xms: 4096m
-      -Xmx: 4096m
-
-  zookeeper:
-    replicas: 3
-    storage:
-      type: persistent-claim
-      size: 50Gi
-      class: premium-rwo
+  entityOperator:
+    topicOperator: {}
+    userOperator: {}
 ```
+
+```bash
+kubectl get kafkanodepool -n kafka
+kubectl get kafka my-kafka -n kafka -o jsonpath='{.status.kafkaMetadataState}'   # KRaft
+kubectl exec -n kafka my-kafka-brokers-0 -- \
+  bin/kafka-metadata-quorum.sh --bootstrap-server localhost:9092 describe --status
+```
+
+**Upgrading an old ZooKeeper-based Strimzi cluster:** Strimzi 0.46 removed ZooKeeper support *and* the ZooKeeper→KRaft migration tooling. Migrate while still on Strimzi ≤ 0.45 with Kafka 3.9 (add a controller node pool, then step the `strimzi.io/kraft` annotation through `migration` → `enabled`), and only then upgrade Strimzi and Kafka.
 
 ---
 

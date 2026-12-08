@@ -134,7 +134,7 @@ terraform {
 
 ## 3. State Lock: terraform apply Hangs
 
-**Symptom:** `Acquiring state lock...` hangs indefinitely.
+**Symptom:** `Acquiring state lock...` hangs (until `-lock-timeout` expires) or apply fails with `Error acquiring the state lock`. The lock info Terraform prints includes the lock `ID`, `Who` (user@host) and `Created` timestamp.
 
 ```mermaid
 flowchart TD
@@ -144,12 +144,12 @@ flowchart TD
     classDef verify fill:#3498db,stroke:#2471a3,color:#fff
     classDef danger fill:#c0392b,stroke:#7b241c,color:#fff
 
-    HANG["apply hangs on:<br/>Acquiring state lock..."]:::err --> SCAN["aws dynamodb scan<br/>terraform-state-lock table"]:::verify
+    HANG["apply hangs on:<br/>Acquiring state lock..."]:::err --> SCAN["Inspect the lock:<br/>aws s3 cp s3://bucket/key.tflock -<br/>(legacy: DynamoDB lock table)"]:::verify
 
     subgraph DECIDE["Decide before you touch the lock, then unlock only if truly dead"]
         SCAN --> ACTIVE{"Is another apply<br/>genuinely still running?"}:::decision
         ACTIVE -->|Yes| WAIT["Wait for it to finish —<br/>do NOT force-unlock"]:::fix
-        ACTIVE -->|No| GETID["Read the LockID item's<br/>value to get LOCK_ID"]:::verify
+        ACTIVE -->|No| GETID["Read ID from the lock info<br/>(.tflock JSON or error output)"]:::verify
         GETID --> UNLOCK["terraform force-unlock LOCK_ID"]:::danger
         UNLOCK --> RERUN["re-run terraform apply,<br/>then sanity-check the plan"]:::fix
     end
@@ -160,16 +160,16 @@ flowchart TD
 <div class="stepper">
   <div class="stepper-panels">
     <div class="stepper-panel active">
-      <strong>1. Find the stuck lock.</strong> <code>aws dynamodb scan --table-name terraform-state-lock --filter-expression "attribute_exists(LockID)"</code> shows every lock item currently held, including who created it and when.
+      <strong>1. Find the stuck lock.</strong> With S3-native locking (<code>use_lockfile</code>, Terraform 1.11+) the lock is an object next to the state: <code>aws s3 cp s3://my-bucket/path/terraform.tfstate.tflock -</code> prints its JSON — ID, who created it and when. On legacy backends, <code>aws dynamodb scan --table-name terraform-state-lock</code> shows the same for the DynamoDB lock table.
     </div>
     <div class="stepper-panel">
       <strong>2. Confirm nothing is actually still running.</strong> This is the step people skip. Check CI for an in-progress job, and check with the team for a local <code>apply</code> left running in a terminal. Force-unlocking a lock that's protecting a live apply is how two processes end up writing to the same state file at once — <code>terraform force-unlock</code> only exists for a lock that got orphaned (crashed process, killed terminal, network drop), never for one that's doing its job.
     </div>
     <div class="stepper-panel">
-      <strong>3. Get the LOCK_ID.</strong> The DynamoDB item's value (or the error message Terraform printed when it first failed to acquire the lock) contains the lock's ID — that's the argument <code>force-unlock</code> needs.
+      <strong>3. Get the LOCK_ID.</strong> The <code>ID</code> field of the lock info (in the <code>.tflock</code> object, the legacy DynamoDB item, or the error Terraform printed when it failed to acquire the lock) is the lock's ID — that's the argument <code>force-unlock</code> needs.
     </div>
     <div class="stepper-panel">
-      <strong>4. Force-unlock, then re-run.</strong> <code>terraform force-unlock &lt;LOCK_ID&gt;</code> clears the DynamoDB item. Re-run <code>apply</code> immediately after — a cleared lock doesn't mean the underlying operation that orphaned it actually finished, so verify the state file looks sane before trusting the re-run's plan.
+      <strong>4. Force-unlock, then re-run.</strong> <code>terraform force-unlock &lt;LOCK_ID&gt;</code> deletes the <code>.tflock</code> object (or the legacy DynamoDB item). Re-run <code>apply</code> immediately after — a cleared lock doesn't mean the underlying operation that orphaned it actually finished, so verify the state file looks sane before trusting the re-run's plan.
     </div>
   </div>
   <div class="stepper-controls">
@@ -188,21 +188,20 @@ flowchart TD
 
 **Commands:**
 ```bash
-# Find the stuck lock in DynamoDB
-aws dynamodb scan \
-  --table-name terraform-state-lock \
-  --filter-expression "attribute_exists(LockID)"
+# S3-native locking (use_lockfile = true, Terraform 1.11+): read the lock object
+aws s3 cp s3://my-bucket/path/to/terraform.tfstate.tflock -
+# {"ID":"6f1c...","Operation":"OperationTypeApply","Who":"ci@runner-42","Created":"..."}
 
 # Force unlock (only if no apply is running!)
 terraform force-unlock <LOCK_ID>
 
-# Or delete the DynamoDB item directly
-aws dynamodb delete-item \
+# Legacy DynamoDB locking (dynamodb_table, deprecated since 1.11)
+aws dynamodb scan \
   --table-name terraform-state-lock \
-  --key '{"LockID": {"S": "my-bucket/path/to/terraform.tfstate"}}'
+  --filter-expression "attribute_exists(LockID)"
 ```
 
-**Prevention:** Use Terraform Cloud or Atlantis for all `apply` runs — eliminates local lock issues entirely. Set S3 state backend with `encrypt = true` and DynamoDB locking. Add a CI check that detects stale locks older than 30 minutes and alerts the on-call.
+**Prevention:** Use Terraform Cloud or Atlantis for all `apply` runs — eliminates local lock issues entirely. Set S3 state backend with `encrypt = true` and `use_lockfile = true` (migrate off DynamoDB locking). Add a CI check that detects stale locks older than 30 minutes and alerts the on-call.
 
 ---
 

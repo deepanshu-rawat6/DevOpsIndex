@@ -11,7 +11,7 @@ Everything — containers, Kubernetes, networking, storage — is built on Linux
 | [networking.md](./networking.md) | TCP/IP stack, sockets, accept queue, TCP states, TIME_WAIT, netfilter/iptables, kernel tuning |
 | [network-tools.md](./network-tools.md) | ss, tcpdump, curl -v timing breakdown, netcat |
 | [io-models.md](./io-models.md) | Blocking I/O, select/poll, epoll, Go netpoller, sendfile, io_uring |
-| [scheduler.md](./scheduler.md) | CFS, vruntime, nice values, CPU affinity, context switches, Go GMP model |
+| [scheduler.md](./scheduler.md) | CFS → EEVDF (6.6+), vruntime, lag and virtual deadlines, nice values, CPU affinity, context switches, Go GMP model |
 | [security.md](./security.md) | Capabilities, setuid, seccomp, AppArmor, SELinux, defense in depth |
 | [memory-tuning.md](./memory-tuning.md) | /proc/meminfo, swappiness, OOM killer, dirty pages, THP, cgroup v2 memory |
 | [strace-perf.md](./strace-perf.md) | strace syscall tracing, perf stat hardware counters, perf top |

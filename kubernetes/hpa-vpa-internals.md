@@ -280,7 +280,7 @@ spec:
     kind: Deployment
     name: api
   updatePolicy:
-    updateMode: "Auto"    # Off | Initial | Recreate | Auto
+    updateMode: "InPlaceOrRecreate"    # Off | Initial | Recreate | InPlaceOrRecreate (Auto = deprecated alias of Recreate)
   resourcePolicy:
     containerPolicies:
     - containerName: api
@@ -298,12 +298,13 @@ spec:
 | `Off` | Recommendations only — no changes applied. Use first to baseline. |
 | `Initial` | Sets requests at pod creation, never touches running pods |
 | `Recreate` | Evicts pods to apply new recommendations (causes restart) |
-| `Auto` | Same as Recreate today; future: in-place update |
+| `InPlaceOrRecreate` | Resizes the running pod via the `pods/resize` subresource (no restart, K8s 1.33+ beta / 1.35 GA); evicts only if the in-place resize can't be applied. VPA 1.4+, on by default from 1.5 |
+| `Auto` | **Deprecated since VPA 1.4.0** — behaves like `Recreate`. Migrate to `Recreate` or `InPlaceOrRecreate` |
 
 <div class="quiz-card">
   <p class="quiz-q">In <code>Off</code> mode, does the VPA Recommender still run and calculate target CPU/memory?</p>
   <button class="quiz-reveal">Reveal answer</button>
-  <div class="quiz-a" hidden>Yes. <code>Off</code> only stops changes being <em>applied</em> &mdash; the Recommender keeps computing lower/target/upper bounds the whole time. That's exactly why <code>Off</code> is the recommended first step: you get real recommendations to eyeball before ever letting <code>Recreate</code>/<code>Auto</code> touch a running pod.</div>
+  <div class="quiz-a" hidden>Yes. <code>Off</code> only stops changes being <em>applied</em> &mdash; the Recommender keeps computing lower/target/upper bounds the whole time. That's exactly why <code>Off</code> is the recommended first step: you get real recommendations to eyeball before ever letting <code>Recreate</code>/<code>InPlaceOrRecreate</code> touch a running pod.</div>
 </div>
 
 ### VPA for Singleton Applications
@@ -325,18 +326,40 @@ sequenceDiagram
     POD->>API: running with correct resources
 
     Note over POD: ⚠️ Singleton = downtime during eviction
-    Note over POD: Mitigation: PodDisruptionBudget minAvailable=0<br>or use VPA updateMode=Initial
+    Note over POD: Mitigation: updateMode=InPlaceOrRecreate (no restart if it fits)<br>or updateMode=Initial
+```
+
+With in-place resize, the same recommendation reaches the singleton without an eviction:
+
+```mermaid
+sequenceDiagram
+    participant VPA_U as VPA Updater
+    participant API as API Server
+    participant K as kubelet
+    participant POD as Singleton Pod
+
+    Note over VPA_U: updateMode=InPlaceOrRecreate
+    VPA_U->>API: PATCH pods/resize cpu=500m memory=1Gi
+    API->>K: desired resources changed
+    alt node has room
+        K->>POD: update cgroup limits, same container, no restart
+        Note over POD: ✅ zero downtime
+    else PodResizePending (Infeasible / Deferred too long)
+        VPA_U->>POD: fall back to eviction (Recreate path)
+        Note over POD: ⚠️ restart, same as before
+    end
 ```
 
 **Singleton + VPA caveat:** Every Updater eviction = restart = downtime for singleton. Mitigations:
-1. Use `updateMode: Initial` — recommendations applied at next natural restart only
-2. Use `updateMode: Off` + manually apply recommendations during maintenance window
-3. Use `minAvailable: 0` in PDB to allow the eviction but schedule the restart yourself
+1. Use `updateMode: InPlaceOrRecreate` (Kubernetes 1.33+, GA in 1.35) — most resizes apply with no restart; eviction only happens when the node can't fit the new size
+2. Use `updateMode: Initial` — recommendations applied at next natural restart only
+3. Use `updateMode: Off` + manually apply recommendations during maintenance window
+4. Add a PDB with `minAvailable: 1` — the Updater respects PDBs, so it can never evict the singleton (pair with `Initial` or `InPlaceOrRecreate` so recommendations still land)
 
 <div class="quiz-card">
   <p class="quiz-q">For a singleton pod, what's the practical effect every time the VPA Updater evicts it to apply a new recommendation?</p>
   <button class="quiz-reveal">Reveal answer</button>
-  <div class="quiz-a" hidden>Downtime. A normal Deployment has other replicas to absorb traffic during an eviction; a singleton has none, so every Updater-triggered eviction is a real outage window until the pod restarts and the Admission Controller re-injects its resources. That's why singleton + VPA calls for <code>updateMode: Initial</code>/<code>Off</code> or a PDB with <code>minAvailable: 0</code>, not plain <code>Auto</code>.</div>
+  <div class="quiz-a" hidden>Downtime. A normal Deployment has other replicas to absorb traffic during an eviction; a singleton has none, so every Updater-triggered eviction is a real outage window until the pod restarts and the Admission Controller re-injects its resources. That's why singleton + VPA calls for <code>updateMode: InPlaceOrRecreate</code> (resizes without a restart when the node has room), <code>Initial</code>/<code>Off</code>, or a PDB with <code>minAvailable: 1</code> to block evictions — not <code>Recreate</code> or the deprecated <code>Auto</code>.</div>
 </div>
 
 ### Checking VPA Recommendations

@@ -137,6 +137,77 @@ Key features shown: header injection via `filters`, and **traffic splitting** vi
 
 ---
 
+## Ingress NGINX Retirement and Migration
+
+The community **Ingress NGINX** controller (`kubernetes/ingress-nginx`) — historically the default Ingress controller in roughly half of all clusters — was **retired in March 2026**. Kubernetes SIG Network and the Security Response Committee announced it in November 2025 after years of the project running on one or two volunteer maintainers; its planned successor, InGate, was retired with it. Since March 2026 there are no new releases, bug fixes or security patches. Existing installs keep running, but every future CVE stays open — and this is a component that sits on the internet edge and, after the March 2025 "IngressNightmare" critical RCE (CVE-2025-1974) in its admission webhook, has a track record of high-severity bugs.
+
+**What is *not* retiring:** the `Ingress` API itself (`networking.k8s.io/v1`) stays GA and supported, and so do other Ingress controllers. Don't confuse the community controller with **F5's NGINX Ingress Controller** (`nginx/kubernetes-ingress`, annotations prefixed `nginx.org/`) — a separate, still-maintained project.
+
+```bash
+# Are you running the retired controller?
+kubectl get pods -A -l app.kubernetes.io/name=ingress-nginx
+kubectl get ingressclass -o custom-columns=NAME:.metadata.name,CONTROLLER:.spec.controller
+# controller "k8s.io/ingress-nginx" = the retired community controller
+```
+
+```mermaid
+graph TD
+    classDef q    fill:#3498db,stroke:#2980b9,color:#fff
+    classDef rec  fill:#2ecc71,stroke:#27ae60,color:#000
+    classDef alt  fill:#f39c12,stroke:#d68910,color:#000
+    classDef bad  fill:#e74c3c,stroke:#c0392b,color:#fff
+
+    START["Running community ingress-nginx"]:::bad --> Q1{"Heavy use of configuration-snippet / server-snippet / custom Lua?"}:::q
+    Q1 -->|yes| R1["Audit each snippet first: most map to HTTPRoute filters or policy CRDs, some need redesign"]:::alt
+    Q1 -->|no| Q2{"Need annotation-for-annotation compatibility right now?"}:::q
+    R1 --> Q2
+    Q2 -->|yes| R2["Short term: another Ingress controller (F5 NGINX Ingress, Traefik, HAProxy, cloud LB controller), keep Ingress objects"]:::alt
+    Q2 -->|no| R3["Target state: Gateway API implementation (Envoy Gateway, Cilium, Istio, NGINX Gateway Fabric, Traefik, cloud Gateway controllers)"]:::rec
+    R2 -.->|"later"| R3
+    R3 --> TOOL["Convert with ingress2gateway, review the output by hand"]:::rec
+```
+
+<div class="stepper">
+  <div class="stepper-panels">
+    <div class="stepper-panel active">
+      <strong>1. Inventory.</strong> List every Ingress using the ingress-nginx class and every <code>nginx.ingress.kubernetes.io/*</code> annotation in use (<code>kubectl get ingress -A -o json | jq</code>). Annotations are where migrations break: rewrite rules, auth-url / external auth, rate limits, snippets, canary weights, backend protocol, and timeouts all need an explicit equivalent.
+    </div>
+    <div class="stepper-panel">
+      <strong>2. Install the new controller alongside.</strong> Deploy the Gateway API implementation (or replacement Ingress controller) with its own <code>GatewayClass</code>/<code>IngressClass</code> and its own load balancer. Nothing routes to it yet; the old controller keeps serving production.
+    </div>
+    <div class="stepper-panel">
+      <strong>3. Convert routes.</strong> Generate <code>Gateway</code> + <code>HTTPRoute</code> objects with <code>ingress2gateway print --providers=ingress-nginx</code>, then hand-check every annotation it couldn't translate. Use the side-by-side example in <a href="#migration-from-ingress">Migration from Ingress</a> below as the pattern.
+    </div>
+    <div class="stepper-panel">
+      <strong>4. Test on the new IP, then shift traffic.</strong> Hit the new load balancer directly with <code>curl --resolve</code>, run synthetic checks, then move DNS gradually (weighted records) or flip it per hostname. Keep TTLs low so rollback is a DNS change.
+    </div>
+    <div class="stepper-panel">
+      <strong>5. Decommission.</strong> Once traffic on the old controller's load balancer is zero, delete the old Ingress objects, the <code>ingress-nginx</code> release and its <code>ValidatingWebhookConfiguration</code>. A leftover admission webhook pointing at a deleted service will block every future Ingress write.
+    </div>
+  </div>
+  <div class="stepper-controls">
+    <button class="stepper-prev">← Prev</button>
+    <span class="stepper-dots"></span>
+    <span class="stepper-label"></span>
+    <button class="stepper-next">Next →</button>
+  </div>
+</div>
+
+```bash
+# ingress2gateway (kubernetes-sigs) — converts Ingress + ingress-nginx annotations to Gateway API
+go install github.com/kubernetes-sigs/ingress2gateway@latest
+ingress2gateway print --providers=ingress-nginx --all-namespaces > gateway-api.yaml
+# Review warnings for annotations it couldn't map before applying anything
+```
+
+<div class="quiz-card">
+  <p class="quiz-q">Your cluster runs F5's NGINX Ingress Controller with <code>nginx.org/*</code> annotations. Does the March 2026 Ingress NGINX retirement force you to migrate?</p>
+  <button class="quiz-reveal">Reveal answer</button>
+  <div class="quiz-a" hidden>No. The retirement covers the community controller, <code>kubernetes/ingress-nginx</code> (IngressClass controller <code>k8s.io/ingress-nginx</code>, annotations <code>nginx.ingress.kubernetes.io/*</code>). F5's NGINX Ingress Controller is a separate, maintained project, and the Ingress API itself stays GA. Gateway API is still the long-term direction, but there's no security deadline forcing the move.</div>
+</div>
+
+---
+
 ## Migration from Ingress
 
 <div class="tab-group">
@@ -359,7 +430,7 @@ Gateway API is a spec; each controller implements it differently.
 |---|---|
 | **Envoy Gateway** | CNCF project; uses Envoy proxy; supports EnvoyPatchPolicy for raw Envoy config |
 | **Cilium** | eBPF-native; no sidecar; lowest latency for Gateway API traffic |
-| **nginx Gateway Fabric** | nginx-based; drop-in for teams already using nginx Ingress |
+| **NGINX Gateway Fabric** | F5's nginx-based Gateway API implementation; familiar data plane for teams leaving ingress-nginx, but routes are rewritten as HTTPRoutes — not an annotation-compatible drop-in |
 | **Istio** | Full service mesh; Gateway API is the recommended Istio ingress from v1.16+ |
 | **Traefik** | Supports Gateway API alongside its own IngressRoute CRD |
 | **HAProxy Ingress** | Gateway API support via separate controller mode |

@@ -243,7 +243,7 @@ aws elbv2 describe-target-health \
 <div class="stepper">
   <div class="stepper-panels">
     <div class="stepper-panel active">
-      <strong>1. Find the ALB.</strong> <code>kubectl get ingress -n namespace</code>. The <code>kubernetes.io/ingress.class: alb</code> annotation confirms this Ingress is managed by the AWS Load Balancer Controller, not a generic ingress-nginx setup.
+      <strong>1. Find the ALB.</strong> <code>kubectl get ingress -n namespace</code>. <code>spec.ingressClassName: alb</code> (or the deprecated <code>kubernetes.io/ingress.class: alb</code> annotation on older manifests) confirms this Ingress is managed by the AWS Load Balancer Controller, not a generic in-cluster controller.
     </div>
     <div class="stepper-panel">
       <strong>2. Get the ALB's address.</strong> <code>kubectl describe ingress name -n namespace</code> and read the <code>Address:</code> field — that's the ALB's DNS name, which you'll need to find the matching resource in the AWS console or CLI.

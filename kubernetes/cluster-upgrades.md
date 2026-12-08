@@ -15,8 +15,10 @@ Kubernetes enforces strict version compatibility rules between components. Viola
 
 | Component pair | Maximum skew |
 |---|---|
-| kube-apiserver | Must be upgraded first; can be at most 1 minor version ahead of kube-controller-manager and kube-scheduler |
-| kubelet | Can be at most 2 minor versions behind kube-apiserver (e.g., API at 1.30, kubelet at 1.28) |
+| kube-apiserver | Must be upgraded first. In HA clusters, the newest and oldest API servers must be within 1 minor version |
+| kube-controller-manager / kube-scheduler | Not newer than kube-apiserver; at most 1 minor version older |
+| kubelet | Not newer than kube-apiserver; **up to 3 minor versions older** since 1.28 (e.g., API at 1.36, kubelet at 1.33). Kubelets older than 1.25 were limited to 2 |
+| kube-proxy | Same rule as kubelet: not newer than kube-apiserver, up to 3 minor versions older, and within 3 minors of the kubelet on its node |
 | kubectl | ±1 minor version of kube-apiserver |
 | etcd | Must match the version supported by the kube-apiserver release |
 
@@ -26,26 +28,43 @@ graph TD
     classDef node fill:#2ecc71,stroke:#27ae60,color:#000
     classDef warn fill:#f39c12,stroke:#e67e22,color:#000
 
-    API["kube-apiserver v1.30"]:::cp
-    CM["kube-controller-manager v1.29–1.30"]:::cp
-    SCHED["kube-scheduler v1.29–1.30"]:::cp
+    API["kube-apiserver v1.36"]:::cp
+    CM["kube-controller-manager v1.35–1.36"]:::cp
+    SCHED["kube-scheduler v1.35–1.36"]:::cp
     ETCD["etcd (version pinned to apiserver release)"]:::cp
-    KUBELET["kubelet v1.28–1.30"]:::node
-    KUBECTL["kubectl v1.29–1.31"]:::warn
+    KUBELET["kubelet v1.33–1.36 (n-3)"]:::node
+    KPROXY["kube-proxy v1.33–1.36 (n-3)"]:::node
+    KUBECTL["kubectl v1.35–1.37"]:::warn
 
     API --> CM
     API --> SCHED
     API --> ETCD
     API --> KUBELET
+    API --> KPROXY
     API --> KUBECTL
+```
+
+**Why n-3 matters:** the wider kubelet window (KEP-3935, Kubernetes 1.28) lets you upgrade the control plane three times — e.g. 1.33 → 1.34 → 1.35 → 1.36 — while worker nodes stay on 1.33, then upgrade the workers **once**, straight to 1.36. That roughly halves node-drain churn for teams that upgrade yearly. The catch: nodes that sit at n-3 must be upgraded *before* the control plane can move again, because the next control-plane bump would put them at n-4.
+
+```mermaid
+graph LR
+    classDef cp fill:#326ce5,stroke:#254ea8,color:#fff
+    classDef node fill:#2ecc71,stroke:#27ae60,color:#000
+    classDef bad fill:#e74c3c,stroke:#c0392b,color:#fff
+
+    C33["CP 1.33 / nodes 1.33"]:::cp --> C34["CP 1.34 / nodes 1.33 (n-1)"]:::cp
+    C34 --> C35["CP 1.35 / nodes 1.33 (n-2)"]:::cp
+    C35 --> C36["CP 1.36 / nodes 1.33 (n-3, still supported)"]:::cp
+    C36 --> N36["Upgrade nodes once: 1.33 to 1.36"]:::node
+    C36 -.->|"CP 1.37 first?"| X["nodes at n-4: unsupported"]:::bad
 ```
 
 **Why upgrade control plane first?** The API server must always be newer than or equal to other components. If you upgrade kubelet before the API server, the kubelet may use API features not yet served by the control plane, causing failed pod operations.
 
 <div class="quiz-card">
-  <p class="quiz-q">Your cluster is on v1.28. You want to reach v1.31. Can you jump directly from 1.28 to 1.31?</p>
+  <p class="quiz-q">Your cluster is on v1.33. You want to reach v1.36. Can you jump the control plane directly from 1.33 to 1.36?</p>
   <button class="quiz-reveal">Reveal answer</button>
-  <div class="quiz-a" hidden>No. Kubernetes only supports upgrading one minor version at a time. You must go 1.28 → 1.29 → 1.30 → 1.31. Skipping versions risks missing deprecation removals (e.g., an API group removed in 1.30 that you were still using) and violates the version skew policy during the intermediate state.</div>
+  <div class="quiz-a" hidden>No. Kubernetes only supports upgrading one minor version at a time. The control plane must go 1.33 → 1.34 → 1.35 → 1.36. Skipping versions risks missing deprecation removals (e.g., the cgroup v1 kubelet change in 1.35) — though thanks to the n-3 kubelet skew, the worker nodes can stay on 1.33 the whole way and then jump once to 1.36 and violates the version skew policy during the intermediate state.</div>
 </div>
 
 ---
@@ -68,7 +87,7 @@ kubectl -n kube-system exec etcd-<node> -- etcdctl endpoint health \
 # Check for deprecated API usage in manifests
 kubectl api-versions
 # Use pluto (https://github.com/FairwindsOps/pluto) to scan manifests:
-pluto detect-files -d /path/to/manifests --target-versions k8s=v1.30
+pluto detect-files -d /path/to/manifests --target-versions k8s=v1.36
 
 # Snapshot etcd
 ETCDCTL_API=3 etcdctl snapshot save /backup/etcd-pre-upgrade.db \
@@ -96,12 +115,12 @@ Key checks:
   <div class="stepper-panels">
     <div class="stepper-panel active">
       <strong>Step 1. Upgrade kubeadm on the first control-plane node.</strong>
-      <p>kubeadm itself must be upgraded before it can upgrade the cluster components. Always match the target Kubernetes minor version.</p>
+      <p>kubeadm itself must be upgraded before it can upgrade the cluster components. Always match the target Kubernetes minor version. The community package repos (<code>pkgs.k8s.io</code>) are <em>per minor version</em> — point <code>/etc/apt/sources.list.d/kubernetes.list</code> at <code>…/core:/stable:/v1.36/deb/</code> first, or <code>apt-get install kubeadm=1.36.*</code> won't find the package.</p>
 
 ```bash
 # On the first control-plane node
 apt-mark unhold kubeadm
-apt-get install -y kubeadm=1.30.0-1.1
+apt-get install -y kubeadm=1.36.0-1.1
 apt-mark hold kubeadm
 
 # Verify the new version
@@ -116,10 +135,10 @@ kubeadm upgrade plan
       <p>This upgrades kube-apiserver, kube-controller-manager, kube-scheduler, kube-proxy, CoreDNS, and etcd in one operation.</p>
 
 ```bash
-kubeadm upgrade apply v1.30.0
+kubeadm upgrade apply v1.36.0
 
 # Expected output includes:
-# [upgrade/successful] SUCCESS! Your cluster was upgraded to "v1.30.0".
+# [upgrade/successful] SUCCESS! Your cluster was upgraded to "v1.36.0".
 # [upgrade/kubelet] Now that your control plane is upgraded, please proceed
 # with upgrading your kubelets if you haven't already done so.
 ```
@@ -134,7 +153,7 @@ kubectl drain <control-plane-node> --ignore-daemonsets --delete-emptydir-data
 
 # Upgrade kubelet and kubectl
 apt-mark unhold kubelet kubectl
-apt-get install -y kubelet=1.30.0-1.1 kubectl=1.30.0-1.1
+apt-get install -y kubelet=1.36.0-1.1 kubectl=1.36.0-1.1
 apt-mark hold kubelet kubectl
 
 # Restart kubelet
@@ -152,14 +171,14 @@ kubectl uncordon <control-plane-node>
 ```bash
 # On secondary control-plane nodes
 apt-mark unhold kubeadm
-apt-get install -y kubeadm=1.30.0-1.1
+apt-get install -y kubeadm=1.36.0-1.1
 apt-mark hold kubeadm
 
 kubeadm upgrade node
 
 # Then drain, upgrade kubelet, uncordon — same as step 3
 kubectl drain <node> --ignore-daemonsets --delete-emptydir-data
-apt-get install -y kubelet=1.30.0-1.1 kubectl=1.30.0-1.1
+apt-get install -y kubelet=1.36.0-1.1 kubectl=1.36.0-1.1
 systemctl daemon-reload && systemctl restart kubelet
 kubectl uncordon <node>
 ```
@@ -174,13 +193,13 @@ kubectl drain <worker-node> --ignore-daemonsets --delete-emptydir-data
 
 # On the worker node itself:
 apt-mark unhold kubeadm
-apt-get install -y kubeadm=1.30.0-1.1
+apt-get install -y kubeadm=1.36.0-1.1
 apt-mark hold kubeadm
 
 kubeadm upgrade node  # updates kubelet config from control plane
 
 apt-mark unhold kubelet kubectl
-apt-get install -y kubelet=1.30.0-1.1 kubectl=1.30.0-1.1
+apt-get install -y kubelet=1.36.0-1.1 kubectl=1.36.0-1.1
 apt-mark hold kubelet kubectl
 systemctl daemon-reload && systemctl restart kubelet
 
@@ -195,13 +214,13 @@ kubectl uncordon <worker-node>
 ```bash
 kubectl get nodes
 # NAME            STATUS   ROLES           AGE   VERSION
-# control-plane   Ready    control-plane   10d   v1.30.0
-# worker-1        Ready    <none>          10d   v1.30.0
-# worker-2        Ready    <none>          10d   v1.30.0
+# control-plane   Ready    control-plane   10d   v1.36.0
+# worker-1        Ready    <none>          10d   v1.36.0
+# worker-2        Ready    <none>          10d   v1.36.0
 
 kubectl version --short
-# Client Version: v1.30.0
-# Server Version: v1.30.0
+# Client Version: v1.36.0
+# Server Version: v1.36.0
 ```
     </div>
     <div class="stepper-panel">
@@ -266,7 +285,7 @@ Managed Kubernetes services abstract control-plane upgrades but still require no
 # Upgrade control plane via AWS CLI
 aws eks update-cluster-version \
   --name my-cluster \
-  --kubernetes-version 1.30
+  --kubernetes-version 1.36
 
 # Watch status
 aws eks describe-update \
@@ -277,7 +296,7 @@ aws eks describe-update \
 aws eks update-nodegroup-version \
   --cluster-name my-cluster \
   --nodegroup-name my-nodegroup \
-  --kubernetes-version 1.30
+  --kubernetes-version 1.36
 ```
 
 For EKS, upgrade **managed node groups** first; **self-managed** nodes follow the kubeadm worker upgrade pattern. Add-ons (VPC CNI, CoreDNS, kube-proxy) must be upgraded separately via `aws eks update-addon`.
@@ -288,12 +307,12 @@ For EKS, upgrade **managed node groups** first; **self-managed** nodes follow th
 # Control plane (automatic in regular channels; manual for static channel)
 gcloud container clusters upgrade my-cluster \
   --master \
-  --cluster-version 1.30
+  --cluster-version 1.36
 
 # Node pool upgrade (surge upgrade: replaces nodes in batches)
 gcloud container clusters upgrade my-cluster \
   --node-pool default-pool \
-  --cluster-version 1.30
+  --cluster-version 1.36
 ```
 
 GKE **surge upgrades** bring up a spare node, drain and terminate the old one, repeat. Controlled by `--max-surge-upgrade` and `--max-unavailable-upgrade` flags.
@@ -314,14 +333,47 @@ Each Kubernetes minor version removes API versions that were deprecated earlier.
 |---|---|---|
 | v1.22 | `extensions/v1beta1` Ingress | `networking.k8s.io/v1` Ingress |
 | v1.25 | `policy/v1beta1` PodSecurityPolicy | Pod Security Admission (built-in) |
+| v1.25 | `batch/v1beta1` CronJob, `policy/v1beta1` PodDisruptionBudget | `batch/v1`, `policy/v1` |
 | v1.26 | `autoscaling/v2beta2` HPA | `autoscaling/v2` HPA |
+| v1.26 | `flowcontrol.apiserver.k8s.io/v1beta1` FlowSchema / PriorityLevelConfiguration | `flowcontrol.apiserver.k8s.io/v1` |
 | v1.27 | `storage.k8s.io/v1beta1` CSIStorageCapacity | `storage.k8s.io/v1` |
+| v1.29 | `flowcontrol.apiserver.k8s.io/v1beta2` FlowSchema / PriorityLevelConfiguration | `flowcontrol.apiserver.k8s.io/v1` |
+| v1.32 | `flowcontrol.apiserver.k8s.io/v1beta3` FlowSchema / PriorityLevelConfiguration | `flowcontrol.apiserver.k8s.io/v1` (available since 1.29) |
+
+Recent releases removed fewer *APIs* but more *node and platform behaviour* — these break upgrades just as hard and `pluto` won't catch them:
+
+| Version | Change | What breaks / what to do |
+|---|---|---|
+| v1.31 | cgroup v1 support enters maintenance mode | Plan node OS moves to cgroup v2 (see [resource-limits](./resource-limits.md)) |
+| v1.33 | `Endpoints` API deprecated | Controllers/scripts reading `v1/Endpoints` should switch to `discovery.k8s.io/v1` EndpointSlice |
+| v1.35 | kubelet `failCgroupV1` defaults to `true` | kubelet **won't start** on cgroup v1 nodes (CentOS 7, Amazon Linux 2, old Ubuntu) unless you set `failCgroupV1: false` temporarily |
+| v1.35 | kube-proxy `ipvs` mode deprecated | Move to `nftables` mode (stable since 1.33) — see [kube-proxy-modes](./kube-proxy-modes.md) |
+| v1.35 | Last release supporting containerd 1.x | Upgrade nodes to containerd 2.x **before** moving to 1.36 |
+| Mar 2026 | community Ingress NGINX controller retired (not a Kubernetes release, but about half of clusters ran it) | No more security patches — migrate to Gateway API or another controller (see [gateway-api](./gateway-api.md#ingress-nginx-retirement-and-migration)) |
+
+```mermaid
+graph TD
+    classDef chk fill:#3498db,stroke:#2980b9,color:#fff
+    classDef bad fill:#e74c3c,stroke:#c0392b,color:#fff
+    classDef ok fill:#2ecc71,stroke:#27ae60,color:#000
+
+    START["Planning upgrade to 1.35 / 1.36"]:::chk
+    START --> Q1{"All nodes on cgroup v2? stat -fc %T /sys/fs/cgroup = cgroup2fs"}
+    Q1 -->|no| F1["kubelet fails to start on 1.35+ — rebuild node images first"]:::bad
+    Q1 -->|yes| Q2{"containerd 2.x on every node?"}
+    Q2 -->|no| F2["Blocked at 1.35 — upgrade containerd before 1.36"]:::bad
+    Q2 -->|yes| Q3{"kube-proxy mode = ipvs?"}
+    Q3 -->|yes| F3["Works on 1.35 but deprecated — schedule nftables migration"]:::bad
+    Q3 -->|no| Q4{"pluto: removed APIs in manifests / Helm?"}
+    Q4 -->|yes| F4["Migrate manifests first"]:::bad
+    Q4 -->|no| GO["Proceed: control plane, then nodes"]:::ok
+```
 
 **Detection workflow:**
 
 ```bash
 # pluto scans Helm releases and live cluster resources
-pluto detect-helm -owide --target-versions k8s=v1.30
+pluto detect-helm -owide --target-versions k8s=v1.36
 
 # kubectl convert (requires kubectl-convert plugin)
 kubectl convert -f old-ingress.yaml --output-version networking.k8s.io/v1
@@ -353,8 +405,8 @@ graph LR
     classDef new fill:#2ecc71,stroke:#27ae60,color:#000
     classDef lb fill:#3498db,stroke:#2980b9,color:#fff
 
-    OLD["Node pool v1.28\n(blue)"]:::old
-    NEW["Node pool v1.30\n(green)"]:::new
+    OLD["Node pool v1.35\n(blue)"]:::old
+    NEW["Node pool v1.36\n(green)"]:::new
     LB["Load balancer / kube-scheduler"]:::lb
 
     LB -->|"Step 1: both pools active"| OLD

@@ -103,7 +103,7 @@ graph TD
     classDef aws fill:#ff9900,stroke:#cc7a00,color:#000,rx:8
     subgraph TF["Terraform / OpenTofu"]
         TF1["HCL language<br/>1000+ providers"]:::teal
-        TF2["State file<br/>S3 + DynamoDB lock"]:::yellow
+        TF2["State file<br/>S3 + native lockfile"]:::yellow
         TF3["Multi-cloud<br/>large community"]:::teal
     end
     subgraph CFN["AWS CloudFormation"]
@@ -138,7 +138,7 @@ The two most-compared tools in practice are Terraform and CloudFormation — one
   </div>
   <div class="tab-panels">
     <div class="tab-panel active" data-tab-panel="tf">
-      <strong>You own the state file and the backend.</strong> Provision an S3 bucket plus a DynamoDB lock table yourself (or use Terraform Cloud) before day one — that's what stores current world-state and arbitrates concurrent applies. In exchange you get HCL, 1000+ providers, and a config that works the same way across every cloud, plus <code>terraform plan</code> as a real diff before every apply.
+      <strong>You own the state file and the backend.</strong> Provision an S3 bucket with locking enabled (<code>use_lockfile</code>; a DynamoDB lock table on Terraform ≤ 1.10) yourself, or use HCP Terraform, before day one — that's what stores current world-state and arbitrates concurrent applies. In exchange you get HCL, 1000+ providers, and a config that works the same way across every cloud, plus <code>terraform plan</code> as a real diff before every apply.
     </div>
     <div class="tab-panel" data-tab-panel="cfn">
       <strong>AWS owns state for you.</strong> No backend to design, no lock table to provision, no separate mechanism to get right — CloudFormation manages it natively. The tradeoff is lock-in: it only understands AWS resources, written in YAML/JSON, and its preview is a Change Set rather than a raw diff. What it buys you is the deepest native AWS integration, including StackSets for rolling the same stack out across many AWS accounts at once.
@@ -209,24 +209,24 @@ terraform {
     key            = "prod/terraform.tfstate"
     region         = "us-east-1"
     encrypt        = true
-    dynamodb_table = "tf-state-lock"  # prevents concurrent applies corrupting state
+    use_lockfile   = true             # S3-native lock (Terraform 1.11+), prevents concurrent applies corrupting state
   }
 }
 ```
 
-**Why the lock matters:** an S3 bucket alone stores state, but it doesn't stop two people from reading, planning, and writing to it at the same time. The DynamoDB table is what actually serializes concurrent applies — one gets the lock and proceeds, the other waits instead of racing to write conflicting state:
+**Why the lock matters:** a state object alone doesn't stop two people from reading, planning, and writing it at the same time. The lock serializes concurrent applies — one gets it and proceeds, the other waits (with `-lock-timeout`) or fails fast (the default) instead of racing to write conflicting state. Since Terraform 1.11 the S3 backend locks with a `<key>.tflock` object written via an S3 conditional write; the older separate DynamoDB lock table (`dynamodb_table`) is deprecated:
 
 ```mermaid
 sequenceDiagram
     participant A as terraform apply (Engineer A)
-    participant Lock as DynamoDB Lock Table
+    participant Lock as S3 lock object (key.tflock)
     participant B as terraform apply (Engineer B)
     participant S as State File (S3)
 
     A->>Lock: Acquire lock
     Lock-->>A: Lock granted
     B->>Lock: Acquire lock
-    Lock-->>B: Lock already held, wait
+    Lock-->>B: 412, lock already held (B retries while -lock-timeout allows)
     A->>S: Read, plan, apply, write updated state
     A->>Lock: Release lock
     Lock-->>B: Lock now available
@@ -237,10 +237,10 @@ sequenceDiagram
 <div class="stepper">
   <div class="stepper-panels">
     <div class="stepper-panel active">
-      <strong>1. Engineer A applies first.</strong> A's <code>terraform apply</code> grabs the DynamoDB lock before doing anything else.
+      <strong>1. Engineer A applies first.</strong> A's <code>terraform apply</code> creates the <code>.tflock</code> object (an S3 write that only succeeds if it doesn't exist yet) before doing anything else.
     </div>
     <div class="stepper-panel">
-      <strong>2. Engineer B is blocked, not racing.</strong> B's apply, started seconds later, tries for the same lock and simply waits — it never gets a chance to read a state file that A is mid-write on.
+      <strong>2. Engineer B is blocked, not racing.</strong> B's apply, started seconds later, fails to create the same lock object. With <code>-lock-timeout=10m</code> it keeps retrying; without it, it exits with <code>Error acquiring the state lock</code>. Either way it never reads a state file that A is mid-write on.
     </div>
     <div class="stepper-panel">
       <strong>3. A finishes and releases.</strong> A's plan executes against real AWS, the new state is written to S3, and only then is the lock released.
@@ -258,9 +258,9 @@ sequenceDiagram
 </div>
 
 <div class="quiz-card">
-  <p class="quiz-q">The S3 backend is configured, but `dynamodb_table` is left out. Two engineers happen to run `terraform apply` on the same stack at the same moment. What actually goes wrong?</p>
+  <p class="quiz-q">The S3 backend is configured, but locking is left out (no `use_lockfile`, no legacy `dynamodb_table`). Two engineers happen to run `terraform apply` on the same stack at the same moment. What actually goes wrong?</p>
   <button class="quiz-reveal">Reveal answer</button>
-  <div class="quiz-a" hidden>Nothing serializes them. S3 alone stores state, but it has no locking mechanism built into this workflow — that's exactly what the dynamodb_table entry exists to prevent. Both applies can read the same starting state, compute independent plans, and write their results back with no coordination, corrupting the state file instead of one cleanly waiting for the other.</div>
+  <div class="quiz-a" hidden>Nothing serializes them. S3 alone stores state, but it has no locking mechanism built into this workflow — that's exactly what <code>use_lockfile = true</code> (or the legacy <code>dynamodb_table</code>) exists to prevent. Both applies can read the same starting state, compute independent plans, and write their results back with no coordination, corrupting the state file instead of one cleanly waiting for the other.</div>
 </div>
 
 ---

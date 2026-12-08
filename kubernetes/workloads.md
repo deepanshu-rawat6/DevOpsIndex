@@ -560,7 +560,7 @@ spec:
 |---------|-------------------|-----|
 | Wait for dependency | `nc -z svc port` loop | Prevent app crash on startup |
 | DB migration | `./migrate up` | Run once before N replicas start |
-| Secret injection | Fetch secret from Vault, write to emptyDir | Avoid mounting Vault agent sidecar |
+| Secret injection | Fetch secret from Vault, write to emptyDir | One-time fetch; use a native sidecar (below) if secrets must be renewed while running |
 | Config rendering | Render templates with env vars | App expects rendered config, not templates |
 | Permission fix | `chown` shared volume | App needs specific UID on data directory |
 
@@ -587,7 +587,83 @@ containers:
 <div class="quiz-card">
   <p class="quiz-q">A pod has two init containers. The first succeeds, the second fails. Does the app container start?</p>
   <button class="quiz-reveal">Reveal answer</button>
-  <div class="quiz-a" hidden>No. Init containers run sequentially and every one of them must exit 0 before the next step proceeds &mdash; a failing init container stops the app container from ever starting, and the pod is restarted from the first init container per its restart policy.</div>
+  <div class="quiz-a" hidden>No. Init containers run sequentially and every one of them must exit 0 before the next step proceeds &mdash; a failing init container stops the app container from ever starting. With <code>restartPolicy: Always</code> or <code>OnFailure</code>, the kubelet keeps retrying that failed init container (with CrashLoopBackOff delays) until it succeeds; with <code>Never</code>, the pod goes straight to <code>Failed</code>.</div>
+</div>
+
+---
+
+## Sidecar Containers (Native, Stable in 1.33)
+
+For years a "sidecar" — log shipper, service-mesh proxy, secrets agent — was just a second entry in `containers:`. Kubernetes didn't know it was auxiliary, which caused three classic bugs:
+
+1. **Startup race** — the app starts before the proxy is ready, so its first outbound calls fail.
+2. **Jobs never finish** — the main container exits 0, but the log-shipper sidecar keeps running, so the Job pod never completes.
+3. **Shutdown race** — on termination the proxy can exit before the app has drained, dropping in-flight requests.
+
+**Native sidecars** fix all three. A sidecar is an **init container with `restartPolicy: Always`**. Introduced in 1.28, on by default since 1.29, **stable since 1.33**.
+
+```mermaid
+sequenceDiagram
+    participant K as kubelet
+    participant I1 as init: wait-for-db
+    participant SC as sidecar: log-shipper (restartPolicy Always)
+    participant APP as app container
+
+    K->>I1: start
+    I1-->>K: exit 0
+    K->>SC: start sidecar
+    Note over SC: keeps running, not waited on to exit
+    SC-->>K: started (or startupProbe passed)
+    K->>APP: start main container
+    Note over APP,SC: run side by side, sidecar restarted if it crashes
+    APP-->>K: exit 0 (Job finished)
+    K->>SC: SIGTERM sidecar AFTER main containers stop
+    Note over K: pod completes, sidecar does not block Job completion
+```
+
+```yaml
+spec:
+  initContainers:
+  - name: wait-for-db                 # regular init container: runs to completion
+    image: busybox
+    command: ['sh', '-c', 'until nc -z postgres-svc 5432; do sleep 2; done']
+  - name: log-shipper                 # native sidecar
+    image: fluent-bit:3
+    restartPolicy: Always             # ← this one field makes it a sidecar
+    startupProbe:                     # app waits until this passes
+      httpGet: { path: /api/v1/health, port: 2020 }
+    volumeMounts:
+    - { name: logs, mountPath: /var/log/app }
+  containers:
+  - name: app
+    image: my-app:v2
+    volumeMounts:
+    - { name: logs, mountPath: /var/log/app }
+  volumes:
+  - { name: logs, emptyDir: {} }
+```
+
+<div class="tab-group">
+  <div class="tab-buttons">
+    <button data-tab="legacy" class="active">Legacy sidecar (in containers:)</button>
+    <button data-tab="native">Native sidecar (initContainers + restartPolicy: Always)</button>
+  </div>
+  <div class="tab-panels">
+    <div class="tab-panel active" data-tab-panel="legacy">
+      <strong>Start order:</strong> undefined — starts in parallel with the app. <strong>Jobs:</strong> pod never completes while the sidecar runs; needs hacks (shared "done" file, <code>curl /quitquitquit</code>). <strong>Shutdown:</strong> all containers get SIGTERM at once. <strong>Restart:</strong> follows the pod's <code>restartPolicy</code>.
+    </div>
+    <div class="tab-panel" data-tab-panel="native">
+      <strong>Start order:</strong> guaranteed before every container listed after it, and gated on its <code>startupProbe</code>. <strong>Jobs:</strong> doesn't block completion — it's stopped once the main containers exit. <strong>Shutdown:</strong> stopped <em>after</em> the main containers, in reverse start order. <strong>Restart:</strong> always restarted on exit, even when the pod's policy is <code>Never</code>/<code>OnFailure</code>. Can also have liveness/readiness probes, and its resources are added to the pod's request.
+    </div>
+  </div>
+</div>
+
+**Who already uses it:** Istio (`ENABLE_NATIVE_SIDECARS`, default on in recent releases), Linkerd (`config.alpha.linkerd.io/proxy-enable-native-sidecar`), the Vault Agent injector and most log/metrics agents support native mode. If you inject sidecars with a mutating webhook, check that the webhook preserves the `restartPolicy` field — webhooks that rebuild the init container list from an old schema silently drop it and turn the sidecar back into a blocking init container.
+
+<div class="quiz-card">
+  <p class="quiz-q">A Job's pod has a log-shipper declared as an init container with <code>restartPolicy: Always</code>. The main container exits 0. Does the pod complete, and when is the log shipper stopped?</p>
+  <button class="quiz-reveal">Reveal answer</button>
+  <div class="quiz-a" hidden>Yes, the pod completes. Native sidecars don't count towards pod completion: once every main container has exited, the kubelet sends SIGTERM to the sidecars (in reverse start order) and the Job can finish. With the old pattern — the shipper as a second entry in <code>containers:</code> — the pod would stay Running indefinitely.</div>
 </div>
 
 ---

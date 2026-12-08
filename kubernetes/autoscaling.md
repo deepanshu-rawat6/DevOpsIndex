@@ -22,7 +22,7 @@ graph TD
 
     subgraph PodScaling["Pod-Level Scaling"]
         HPA["HPA: Horizontal Pod Autoscaler Scale OUT: add more pod replicas Based on CPU, memory, custom metrics"]:::hpa
-        VPA["VPA: Vertical Pod Autoscaler Scale UP: increase CPU/memory per pod Recommends or auto-applies resource changes"]:::vpa
+        VPA["VPA: Vertical Pod Autoscaler Scale UP: increase CPU/memory per pod Recommends, or applies in place / by eviction"]:::vpa
         KEDA["KEDA: Kubernetes Event-Driven Autoscaling Scale based on external events SQS depth, Kafka lag, cron schedule, HTTP requests"]:::keda
     end
 
@@ -175,40 +175,48 @@ spec:
 
 ## VPA — Vertical Pod Autoscaler
 
-VPA analyzes historical resource usage and recommends (or applies) better `requests` and `limits`.
+VPA analyzes historical resource usage and recommends (or applies) better `requests` and `limits`. Since Kubernetes 1.35 made in-place pod resize stable, VPA can apply those changes to running pods without restarting them (see below).
 
 ```mermaid
 graph LR
     classDef vpa fill:#9b59b6,stroke:#8e44ad,color:#fff,rx:8
     classDef rec fill:#3498db,stroke:#2980b9,color:#fff,rx:8
     classDef mode fill:#f39c12,stroke:#d68910,color:#000,rx:8
+    classDef good fill:#2ecc71,stroke:#27ae60,color:#000,rx:8
+    classDef dep fill:#95a5a6,stroke:#7f8c8d,color:#000,rx:8
 
     VPA_OBJ["VPA object targets: Deployment/api"]:::vpa
     VPA_OBJ --> RECOMMENDER["VPA Recommender collects metrics history calculates optimal CPU+memory"]:::rec
 
-    RECOMMENDER --> OFF["updateMode: Off Only shows recommendations No automatic changes"]:::mode
-    RECOMMENDER --> REQ["updateMode: Request Updates requests, not limits"]:::mode
-    RECOMMENDER --> AUTO["updateMode: Auto Evicts and restarts pods with new resources Causes brief downtime"]:::mode
+    RECOMMENDER --> OFF["updateMode: Off Recommendations only, written to .status"]:::mode
+    RECOMMENDER --> INIT["updateMode: Initial Applied only when a pod is created"]:::mode
+    RECOMMENDER --> RECR["updateMode: Recreate Evicts pods so the admission webhook sets new values"]:::mode
+    RECOMMENDER --> IPR["updateMode: InPlaceOrRecreate Resizes running pods in place, evicts only if it can't"]:::good
+    RECOMMENDER -.-> AUTO["updateMode: Auto Deprecated since VPA 1.4 — same as Recreate"]:::dep
 
-    OFF -.- TIP["Use Off first to understand what VPA would recommend before enabling Auto"]:::mode
+    OFF -.- TIP["Use Off first to understand what VPA would recommend before letting it act"]:::mode
 ```
 
-The three `updateMode` values are mutually exclusive states for the same object — flip between them to compare what each one actually does to a running pod:
+`updateMode` takes one of these values per VPA object — flip between them to compare what each one does to a running pod:
 
 <div class="toggle-switch">
   <div class="toggle-buttons">
     <button data-toggle-opt="off" class="active state-ok">Off</button>
-    <button data-toggle-opt="request" class="state-warn">Request</button>
-    <button data-toggle-opt="auto" class="state-bad">Auto</button>
+    <button data-toggle-opt="initial" class="state-ok">Initial</button>
+    <button data-toggle-opt="recreate" class="state-bad">Recreate</button>
+    <button data-toggle-opt="inplace" class="state-warn">InPlaceOrRecreate</button>
   </div>
   <div class="toggle-panel active" data-toggle-panel="off">
-    Only shows recommendations — no automatic changes to any running pod. Safe to leave on indefinitely; this is how you learn what VPA would do before letting it touch anything.
+    Only computes recommendations and stores them in the VPA object's <code>.status</code> — no pod is touched. Safe to leave on indefinitely; this is how you learn what VPA would do before letting it act.
   </div>
-  <div class="toggle-panel" data-toggle-panel="request">
-    Updates the pod's <code>requests</code> only, not <code>limits</code>. Still requires the pod to be recreated to pick up the new value — no forced disruption engineered by VPA itself, but no live in-place resize either.
+  <div class="toggle-panel" data-toggle-panel="initial">
+    The admission webhook applies the recommendation when a pod is <em>created</em> (scale-out, rollout, node drain). Running pods are never changed, so there is no VPA-caused disruption — but a long-lived pod keeps stale values until something else restarts it.
   </div>
-  <div class="toggle-panel" data-toggle-panel="auto">
-    Evicts and restarts pods immediately with the new CPU/memory values. This is the only mode that actually changes running resource allocations end to end — and the only one that causes brief downtime doing it.
+  <div class="toggle-panel" data-toggle-panel="recreate">
+    The Updater evicts pods whose requests drift too far from the recommendation; the replacement pod gets the new values from the admission webhook. Always a restart. <code>Auto</code> is a deprecated alias that behaves the same way.
+  </div>
+  <div class="toggle-panel" data-toggle-panel="inplace">
+    The Updater patches the running pod's <code>resize</code> subresource so the kubelet changes CPU/memory <em>without</em> restarting the container. If the node can't fit the new size or the change isn't allowed in place, it falls back to eviction. Requires Kubernetes in-place pod resize (GA in 1.35) and VPA 1.4+ (on by default from 1.5). Newer VPA releases also offer <code>InPlace</code> (behind a feature gate): in-place only, never evicts.
   </div>
 </div>
 
@@ -223,7 +231,7 @@ spec:
     kind: Deployment
     name: api
   updatePolicy:
-    updateMode: "Off"    # start with Off: see recommendations without disruption
+    updateMode: "Off"    # Off | Initial | Recreate | InPlaceOrRecreate — start with Off
   resourcePolicy:
     containerPolicies:
       - containerName: api
@@ -241,6 +249,84 @@ spec:
   <p class="quiz-q">You're running HPA on CPU for a Deployment. Can you safely add a VPA object targeting CPU on the same Deployment?</p>
   <button class="quiz-reveal">Reveal answer</button>
   <div class="quiz-a" hidden>No. HPA adds or removes replicas to hold CPU utilization at its target, while VPA changes the per-pod CPU request that utilization is measured against — each one keeps undoing the other's signal. Either set VPA's <code>updateMode</code> to <code>Off</code> (recommendations only) or scope VPA to memory while leaving CPU to HPA.</div>
+</div>
+
+
+### In-place pod resize (GA in Kubernetes 1.35)
+
+Before 1.33, a container's CPU and memory were immutable — any change meant a new pod. In-place resize (beta in 1.33, **stable in 1.35**) makes `resources` mutable on a running pod through a dedicated `resize` subresource. The kubelet rewrites the container's cgroup limits (`cpu.max`, `cpu.weight`, `memory.max`) through the CRI — the process keeps its PID, memory and open connections.
+
+```mermaid
+sequenceDiagram
+    participant U as kubectl / VPA Updater
+    participant API as kube-apiserver
+    participant K as kubelet
+    participant CRI as containerd / CRI-O
+    participant CG as cgroup v2
+
+    U->>API: PATCH pods/api-7f9 (subresource resize), cpu 500m to 1
+    API->>API: validate (same QoS class, CPU/memory only)
+    API-->>K: watch event, desired resources changed
+    K->>K: admit? enough allocatable on this node
+    alt fits on node
+        K->>CRI: UpdateContainerResources
+        CRI->>CG: write cpu.max / cpu.weight / memory.max
+        K->>API: status.containerStatuses[].resources = new values
+    else does not fit
+        K->>API: condition PodResizePending (reason Deferred or Infeasible)
+    end
+```
+
+<div class="stepper">
+  <div class="stepper-panels">
+    <div class="stepper-panel active">
+      <strong>1. Desired state changes.</strong> A resize patch updates <code>spec.containers[].resources</code> via <code>pods/resize</code>. Nothing on the node has changed yet; <code>status.containerStatuses[].resources</code> still shows the old values.
+    </div>
+    <div class="stepper-panel">
+      <strong>2. kubelet admits or defers.</strong> If the node has room, the kubelet accepts the resize and sets the <code>PodResizeInProgress</code> condition. If not, it sets <code>PodResizePending</code>: <em>Deferred</em> (may fit later, retried) or <em>Infeasible</em> (can never fit on this node).
+    </div>
+    <div class="stepper-panel">
+      <strong>3. Runtime applies it.</strong> The kubelet calls <code>UpdateContainerResources</code>; the runtime rewrites the cgroup files. With <code>resizePolicy: NotRequired</code> (the default) the process keeps running. With <code>RestartContainer</code> — common for memory on JVMs, whose heap size is fixed at startup — the container restarts, but the pod (and its IP, volumes, node) stays.
+    </div>
+    <div class="stepper-panel">
+      <strong>4. Status converges.</strong> <code>status.containerStatuses[].resources</code> now matches the spec and the in-progress condition clears. The scheduler accounts for the new requests from this point on.
+    </div>
+  </div>
+  <div class="stepper-controls">
+    <button class="stepper-prev">← Prev</button>
+    <span class="stepper-dots"></span>
+    <span class="stepper-label"></span>
+    <button class="stepper-next">Next →</button>
+  </div>
+</div>
+
+```yaml
+spec:
+  containers:
+    - name: api
+      resources:
+        requests: { cpu: 500m, memory: 512Mi }
+        limits:   { cpu: "1",  memory: 1Gi }
+      resizePolicy:
+        - resourceName: cpu
+          restartPolicy: NotRequired      # default: change in place
+        - resourceName: memory
+          restartPolicy: RestartContainer # e.g. JVM with -Xmx derived from the limit
+```
+
+```bash
+# Manual resize (kubectl 1.32+)
+kubectl patch pod api-7f9 --subresource resize \
+  --patch '{"spec":{"containers":[{"name":"api","resources":{"requests":{"cpu":"1"},"limits":{"cpu":"2"}}}]}}'
+kubectl get pod api-7f9 -o jsonpath='{.status.containerStatuses[0].resources}'
+```
+
+**Limits of in-place resize:** only CPU and memory; the pod's QoS class can't change (a Guaranteed pod must stay requests = limits); Linux nodes only; shrinking a memory limit below current usage won't be applied. Resizing a pod doesn't change its Deployment's template — the next rollout uses the template values again, which is why VPA (not manual patches) is the usual driver.
+
+<div class="quiz-card">
+  <p class="quiz-q">A VPA in <code>InPlaceOrRecreate</code> mode raises a pod's CPU request, but the node doesn't have enough allocatable CPU. What does the kubelet report, and what does VPA do next?</p>
+  <button class="quiz-reveal">Reveal answer</button>
+  <div class="quiz-a" hidden>The kubelet can't admit the resize, so it sets the <code>PodResizePending</code> condition (Deferred or Infeasible) and leaves the container at its old size. Since the in-place path failed, VPA falls back to the <code>Recreate</code> behaviour: it evicts the pod, and the replacement is scheduled onto a node that fits the new request.</div>
 </div>
 
 ---

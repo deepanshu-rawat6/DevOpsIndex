@@ -474,9 +474,28 @@ Same idea as the diagram above, but live: one partition, 1 leader + 2 followers.
 
 ## Cluster Metadata and the Controller: KRaft (KIP-500)
 
-Everything above this point — ISR membership, which broker leads which partition, who's allowed to do what — is a decision someone has to track cluster-wide, not per-partition. That someone is the **controller**: exactly one broker (pre-KRaft) or a small elected leader (KRaft) responsible for topic/partition metadata, leader assignment, broker liveness, and ACLs. If it goes away, the remaining nodes elect a new one and the cluster keeps serving data in the meantime. The interesting question this section answers: where does that metadata actually *live*, and what does "elect a new one" actually *mean* under the hood — because as of Kafka 3.x (production-ready) and 4.0 (default, ZooKeeper support removed entirely), the answer changed completely.
+Everything above this point — ISR membership, which broker leads which partition, who's allowed to do what — is a decision someone has to track cluster-wide, not per-partition. That someone is the **controller**: exactly one broker (pre-KRaft) or a small elected leader (KRaft) responsible for topic/partition metadata, leader assignment, broker liveness, and ACLs. If it goes away, the remaining nodes elect a new one and the cluster keeps serving data in the meantime. The interesting question this section answers: where does that metadata actually *live*, and what does "elect a new one" actually *mean* under the hood — because as of Kafka 3.3 (KRaft production-ready) and 4.0 (KRaft only, ZooKeeper support removed entirely), the answer changed completely.
 
 **Why ZooKeeper got removed.** For most of Kafka's life, none of that metadata lived inside Kafka at all — it lived in Apache ZooKeeper, a general-purpose coordination service Kafka delegated to. That meant every Kafka deployment was actually *two* distributed systems stacked on top of each other: the Kafka cluster you wanted, and a ZooKeeper ensemble underneath it whose sole job was being Kafka's filing cabinet for topics, partitions, ACLs, and controller election. ZooKeeper brought its own cluster to provision and patch, its own quorum-sizing rules, its own session-timeout tuning, and its own failure modes — a lost ZK quorum could stall Kafka's entire control plane (no new leader elections, no topic changes) even while every broker was up and healthy serving reads and writes. Running Kafka well meant a team had to also run ZooKeeper well, as a second, unrelated skill set. KIP-500 removed that second system.
+
+**The migration took five years.** KRaft didn't arrive in one release, which is why "when did Kafka drop ZooKeeper?" has several half-right answers:
+
+```mermaid
+graph LR
+    classDef ea   fill:#95a5a6,stroke:#7f8c8d,color:#000
+    classDef prod fill:#3498db,stroke:#2980b9,color:#fff
+    classDef dep  fill:#f39c12,stroke:#d68910,color:#000
+    classDef done fill:#2ecc71,stroke:#27ae60,color:#000
+
+    K28["2.8 (2021) KRaft early access"]:::ea --> K30["3.0 (2021) KRaft preview, not for production"]:::ea
+    K30 --> K33["3.3 (Aug 2022) KRaft production-ready for new clusters"]:::prod
+    K33 --> K34["3.4 (2023) ZK to KRaft migration, early access"]:::prod
+    K34 --> K35["3.5 (2023) ZooKeeper mode deprecated"]:::dep
+    K35 --> K39["3.9 (Nov 2024) last release with ZooKeeper, the bridge release for migration"]:::dep
+    K39 --> K40["4.0 (Mar 2025) ZooKeeper removed, KRaft only"]:::done
+```
+
+Practical consequence: a ZooKeeper-mode cluster **cannot upgrade straight to 4.x**. It must first move to 3.9 (or another bridge release), run the ZooKeeper → KRaft migration there, and only then upgrade to 4.x. 4.0 also removed old protocol API versions, so clients/brokers older than 2.1 must be upgraded first.
 
 **KRaft's approach.** Instead of delegating metadata to an outside system, Kafka now stores it the same way it stores everything else it's good at storing: as a log. Every metadata change — a topic created, a partition's leader changing, an ACL granted — is appended as a record to an internal topic, `__cluster_metadata`, and that topic is replicated using an actual Raft implementation among a small set of nodes running the **controller** role. Which physical nodes play that role is a config choice, not a fixed topology — the `process.roles` setting on each node is `broker`, `controller`, or both:
 
@@ -1581,7 +1600,7 @@ Redpanda is C++ with deterministic memory management (RAII, custom allocators). 
 
 ### Built-In Raft
 
-Kafka's Raft (KRaft, KIP-500) replaced ZooKeeper in 3.0 — a necessary migration that required running a separate controller quorum alongside the broker quorum, with careful upgrade procedures.
+Kafka's Raft (KRaft, KIP-500) replaced ZooKeeper over several releases — preview in 3.0, production-ready in 3.3, ZooKeeper removed in 4.0. For existing clusters that meant a one-time migration through a 3.x bridge release (3.9 being the last), and large clusters typically run a dedicated controller quorum alongside the brokers.
 
 Redpanda uses Raft natively from its first release. Every partition group uses Raft for leader election and log replication, coordinated within the same broker processes. There's no separate metadata cluster to operate, no ZooKeeper to manage, no KRaft migration path.
 
@@ -1616,8 +1635,8 @@ Redpanda uses Raft natively from its first release. Every partition group uses R
     <div class="tab-panel" data-tab-panel="ops">
       <table>
         <tr><th></th><th>Kafka</th><th>Redpanda</th></tr>
-        <tr><td>Metadata store</td><td>ZooKeeper → KRaft (3.0+)</td><td>Built-in Raft, day one</td></tr>
-        <tr><td>Upgrade complexity</td><td>ZK→KRaft migration required</td><td>Single binary, rolling upgrade</td></tr>
+        <tr><td>Metadata store</td><td>KRaft (production-ready 3.3, only option from 4.0); ZooKeeper before</td><td>Built-in Raft, day one</td></tr>
+        <tr><td>Upgrade complexity</td><td>Legacy ZK clusters must migrate to KRaft on 3.9 before 4.x; KRaft-native clusters roll normally</td><td>Single binary, rolling upgrade</td></tr>
         <tr><td>Ecosystem maturity</td><td>Very mature (10+ years)</td><td>Growing (2020+)</td></tr>
         <tr><td>Kafka Streams</td><td>Native</td><td>Not available (use Flink/ksqlDB)</td></tr>
         <tr><td>Schema Registry</td><td>Confluent / community</td><td>Built-in</td></tr>

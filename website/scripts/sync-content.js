@@ -26,7 +26,7 @@ export const SECTIONS = [
   },
   {
     slug: 'kubernetes', title: 'Kubernetes', order: 4,
-    readOrder: ['kubectl-cheatsheet', 'README', 'workloads', 'resource-limits', 'networking', 'coredns', 'storage', 'rbac', 'autoscaling', 'helm', 'eks-architecture', 'pod-lifecycle', 'controller-pattern', 'custom-resources-operators', 'kubeadm-bootstrap', 'kube-proxy-modes', 'cross-node-networking', 'hpa-vpa-internals', 'scheduler-internals', 'policy-security', 'node-shutdown', 'cluster-upgrades', 'gateway-api', 'cost-optimization'],
+    readOrder: ['kubectl-cheatsheet', 'README', 'workloads', 'resource-limits', 'networking', 'coredns', 'storage', 'rbac', 'autoscaling', 'helm', 'eks-architecture', 'pod-lifecycle', 'controller-pattern', 'custom-resources-operators', 'kubeadm-bootstrap', 'talos-linux', 'kube-proxy-modes', 'cross-node-networking', 'hpa-vpa-internals', 'scheduler-internals', 'policy-security', 'node-shutdown', 'cluster-upgrades', 'gateway-api', 'cost-optimization'],
     sectionPrereqs: [
       { title: 'Docker',     slug: 'docker' },
       { title: 'Linux',      slug: 'linux' },
@@ -103,7 +103,7 @@ export const SECTIONS = [
   },
   {
     slug: 'ai-infra', title: 'AI Infrastructure', order: 12,
-    readOrder: ['README', 'gpu-scheduling', 'kuberay', 'model-serving', 'llmops', 'networking', 'distributed-training'],
+    readOrder: ['README', 'gpu-scheduling', 'kueue', 'kuberay', 'model-serving', 'llmops', 'networking', 'distributed-training'],
     sectionPrereqs: [
       { title: 'Kubernetes', slug: 'kubernetes' },
     ],
@@ -118,7 +118,7 @@ export const SECTIONS = [
   },
   {
     slug: 'databases', title: 'Database Internals', order: 14,
-    readOrder: ['README', 'postgres-internals', 'mysql-internals', 'mongodb-internals', 'redis-internals', 'etcd', 'lsm-trees', 'kafka-internals', 'kafka-field-guide', 'clickhouse-internals', 'elasticsearch-internals', 'replication', 'caching', 'backup-strategies', 'cassandra-internals', 'spark-internals'],
+    readOrder: ['README', 'postgres-internals', 'mysql-internals', 'vitess', 'mongodb-internals', 'redis-internals', 'etcd', 'lsm-trees', 'kafka-internals', 'kafka-field-guide', 'pulsar-internals', 'clickhouse-internals', 'elasticsearch-internals', 'replication', 'caching', 'backup-strategies', 'cassandra-internals', 'spark-internals', 'iceberg-lakehouse'],
     sectionPrereqs: [
       { title: 'Linux',      slug: 'linux' },
       { title: 'Networking', slug: 'networking' },

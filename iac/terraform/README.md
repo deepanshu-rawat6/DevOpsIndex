@@ -106,7 +106,7 @@ graph TD
     classDef prod fill:#e74c3c,stroke:#c0392b,color:#fff,rx:8
     classDef shared fill:#f39c12,stroke:#d68910,color:#000,rx:8
 
-    subgraph BUCKET["Single S3 bucket + single DynamoDB lock table — shared by every workspace"]
+    subgraph BUCKET["Single S3 bucket (state + .tflock lock objects) — shared by every workspace"]
         BACKEND["s3://my-tf-state/<br/>same credentials, same bucket policy for all"]:::shared
     end
 
@@ -226,22 +226,25 @@ terragrunt apply   # uses staging backend, staging inputs automatically
 
 ---
 
-## Remote Backend (S3 + DynamoDB)
+## Remote Backend (S3 with native locking)
 
 Every production Terraform config must use a remote backend — local state is never safe in teams.
 
 ```hcl
 terraform {
+  required_version = ">= 1.11"
   backend "s3" {
-    bucket         = "my-company-tf-state"
-    key            = "services/api/terraform.tfstate"
-    region         = "us-east-1"
-    encrypt        = true                       # SSE-S3 or SSE-KMS
-    kms_key_id     = "arn:aws:kms:..."          # optional: use CMK
-    dynamodb_table = "terraform-state-lock"     # lock table
+    bucket       = "my-company-tf-state"
+    key          = "services/api/terraform.tfstate"
+    region       = "us-east-1"
+    encrypt      = true                       # SSE-S3 or SSE-KMS
+    kms_key_id   = "arn:aws:kms:..."          # optional: use CMK
+    use_lockfile = true                       # S3-native locking (GA in 1.11) — no DynamoDB table
   }
 }
 ```
+
+**DynamoDB locking is deprecated.** Until Terraform 1.10 the S3 backend needed a separate DynamoDB table (`dynamodb_table = "terraform-state-lock"`) just to hold locks. Once S3 gained conditional writes (2024), Terraform added `use_lockfile`, made it GA in **1.11**, and deprecated `dynamodb_table`. To migrate an existing backend: set both `use_lockfile = true` and the old `dynamodb_table` for one release cycle (Terraform takes both locks), confirm every pipeline runs ≥ 1.11, then remove `dynamodb_table` and delete the table. OpenTofu supports the same `use_lockfile` setting (since 1.8).
 
 **Bootstrap the backend (one-time):**
 
@@ -256,12 +259,8 @@ aws s3api put-bucket-encryption --bucket my-company-tf-state \
 aws s3api put-public-access-block --bucket my-company-tf-state \
   --public-access-block-configuration "BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true"
 
-# Create the DynamoDB lock table
-aws dynamodb create-table \
-  --table-name terraform-state-lock \
-  --attribute-definitions AttributeName=LockID,AttributeType=S \
-  --key-schema AttributeName=LockID,KeyType=HASH \
-  --billing-mode PAY_PER_REQUEST
+# No lock table needed. The CI role needs s3:GetObject/PutObject on the state key
+# and s3:GetObject/PutObject/DeleteObject on "<key>.tflock".
 ```
 
 **State key conventions:**
@@ -284,7 +283,23 @@ terraform init -migrate-state
 
 ### State locking flow
 
-The `dynamodb_table` entry in the backend block isn't optional decoration — it's what stops two concurrent runs from corrupting the same state file. Here's what actually happens on every `plan`/`apply`:
+The `use_lockfile = true` setting isn't optional decoration — it's what stops two concurrent runs from corrupting the same state file. Terraform writes a small lock object next to the state (`services/api/terraform.tfstate.tflock`) using an S3 **conditional write** (`If-None-Match: *`), which S3 only accepts if no object with that key exists yet:
+
+```mermaid
+sequenceDiagram
+    participant A as CI run A
+    participant B as CI run B
+    participant S3 as S3 bucket
+
+    A->>S3: PUT terraform.tfstate.tflock (If-None-Match *)
+    S3-->>A: 200 OK, lock acquired
+    B->>S3: PUT terraform.tfstate.tflock (If-None-Match *)
+    S3-->>B: 412 Precondition Failed
+    Note over B: Error acquiring the state lock (fails fast unless -lock-timeout is set)
+    A->>S3: GET / PUT terraform.tfstate (plan + apply)
+    A->>S3: DELETE terraform.tfstate.tflock
+    Note over S3: next run can acquire the lock
+```
 
 <div class="stepper">
   <div class="stepper-panels">
@@ -292,16 +307,16 @@ The `dynamodb_table` entry in the backend block isn't optional decoration — it
       <strong>1. Run starts.</strong> Before reading or writing <code>terraform.tfstate</code>, Terraform first tries to acquire a lock on it — this happens for both <code>plan</code> and <code>apply</code>, not just apply.
     </div>
     <div class="stepper-panel">
-      <strong>2. Conditional write to DynamoDB.</strong> Terraform performs a conditional <code>PutItem</code> against the lock table, keyed by <code>LockID</code> = <code>&lt;bucket&gt;/&lt;key&gt;</code>. The condition is "only succeed if no item with this LockID already exists."
+      <strong>2. Conditional write to S3.</strong> Terraform PUTs <code>&lt;key&gt;.tflock</code> with <code>If-None-Match: *</code>. S3 accepts the write only if that object doesn't exist yet — the same "create only if absent" guarantee the old DynamoDB conditional <code>PutItem</code> provided, without a second AWS service.
     </div>
     <div class="stepper-panel">
-      <strong>3. Lock held.</strong> If the write succeeds, Terraform now holds the lock and proceeds to read/refresh state, compute the diff, and (for apply) make changes — exclusively. A second run against the same key, started concurrently, fails its own conditional write immediately with <code>Error acquiring the state lock</code> instead of racing the first run.
+      <strong>3. Lock held.</strong> If the write succeeds, Terraform now holds the lock and proceeds to read/refresh state, compute the diff, and (for apply) make changes — exclusively. A second run against the same key, started concurrently, gets <code>412 Precondition Failed</code> and reports <code>Error acquiring the state lock</code> instead of racing the first run.
     </div>
     <div class="stepper-panel">
-      <strong>4. Run finishes — lock released.</strong> On a clean exit, Terraform deletes its DynamoDB lock item, and the next run is free to acquire it.
+      <strong>4. Run finishes — lock released.</strong> On a clean exit, Terraform deletes the <code>.tflock</code> object, and the next run is free to acquire it.
     </div>
     <div class="stepper-panel">
-      <strong>5. Crash — stale lock.</strong> If Terraform is killed mid-run (Ctrl-C, OOM, CI runner terminated), the DynamoDB item is never deleted. Every subsequent run fails to acquire the lock until an operator confirms nothing is really in flight and runs <code>terraform force-unlock &lt;lock-id&gt;</code> to remove the stale item by hand.
+      <strong>5. Crash — stale lock.</strong> If Terraform is killed mid-run (Ctrl-C, OOM, CI runner terminated), the <code>.tflock</code> object is never deleted. Every subsequent run fails to acquire the lock until an operator confirms nothing is really in flight and runs <code>terraform force-unlock &lt;lock-id&gt;</code> to remove it.
     </div>
   </div>
   <div class="stepper-controls">
@@ -315,7 +330,7 @@ The `dynamodb_table` entry in the backend block isn't optional decoration — it
 <div class="quiz-card">
   <p class="quiz-q">Two engineers accidentally run terraform apply against the exact same state key within the same second. Does the second run queue and wait, silently merge with the first, or something else?</p>
   <button class="quiz-reveal">Reveal answer</button>
-  <div class="quiz-a" hidden>Neither — it fails fast. The DynamoDB lock table accepts only one conditional PutItem per LockID; whichever run loses the race gets back "Error acquiring the state lock" immediately and does not proceed, retry, or merge. There's no queueing built in — the second engineer has to notice the error and re-run once the first apply finishes and releases the lock.</div>
+  <div class="quiz-a" hidden>Neither — it fails fast. S3 accepts only one conditional PUT of the <code>.tflock</code> object; whichever run loses the race gets 412 Precondition Failed and Terraform reports "Error acquiring the state lock" without proceeding or merging. There's no queueing by default — pass <code>-lock-timeout=5m</code> if you want the second run to retry until the first releases the lock.</div>
 </div>
 
 ---
@@ -638,18 +653,23 @@ timeline
     2020 : 0.13 - Module source iteration with for_each and count
     2020 : 0.14 - Sensitive values in state, provider lock file .terraform.lock.hcl
     2021 : 0.15 and 1.0 - Stable API guarantee. Deprecated taint replaced by -replace flag.
-    2021 : 1.1 - moved_from block for refactoring without state rm and re-import
+    2021 : 1.1 - moved blocks for refactoring without state rm and re-import
     2022 : 1.3 - Optional attributes in object types
-    2023 : 1.5 - import block in config: declarative import
-    2023 : 1.6 - Built-in test framework: terraform test
+    2023 : 1.5 - import block in config - declarative import, plus check blocks
+    2023 : 1.6 - Built-in test framework terraform test. Last MPL release before the BSL licence change
+    2024 : 1.7 - removed block, import with for_each, mocks in terraform test
     2024 : 1.8 - Provider-defined functions
+    2024 : 1.10 - Ephemeral values and resources, secrets kept out of plan and state
+    2025 : 1.11 - Write-only arguments, S3 native state locking GA, DynamoDB locking deprecated
+    2025 : 1.14 - terraform query with list resources, action blocks
+    2026 : 1.15 and 1.16 - current release line
 ```
 
 ```bash
 terraform version   # check current version
 ```
 
-**Current stable:** Terraform 1.x (1.6–1.9 range as of 2025–2026). OpenTofu is the OSS fork maintained by the community after HashiCorp's BSL license change in 2023.
+**Current stable:** Terraform 1.16.x (1.16.0 shipped in August 2026; 1.17 is in alpha). Pin a minimum with `required_version` and let CI fail fast on older binaries. **Licensing:** HashiCorp moved Terraform from MPL 2.0 to the Business Source License (BSL 1.1) in August 2023 starting with 1.6, and IBM completed its acquisition of HashiCorp in 2025. **OpenTofu** is the MPL-licensed fork under the Linux Foundation; it tracks Terraform's language closely (state, providers and most HCL are interchangeable) but has diverged in places — e.g. client-side state encryption and early variable evaluation in OpenTofu, and features like `terraform query`/actions in Terraform. Check feature parity before switching an existing codebase.
 
 ---
 
@@ -920,13 +940,13 @@ terraform apply -replace=aws_instance.web
 # State is locked when:
 # - Another terraform apply is running
 # - A previous run crashed without releasing the lock
-# - DynamoDB lock table entry is stale
+# - The .tflock object (or legacy DynamoDB lock item) is stale
 
-# Check DynamoDB for stuck lock
-aws dynamodb get-item \
-  --table-name terraform-state-lock \
-  --key '{"LockID": {"S": "mybucket/path/to/terraform.tfstate"}}' \
-  --region us-east-1
+# Inspect the lock (S3-native locking, use_lockfile = true)
+aws s3 cp s3://mybucket/path/to/terraform.tfstate.tflock -
+# Legacy DynamoDB locking:
+# aws dynamodb get-item --table-name terraform-state-lock \
+#   --key '{"LockID": {"S": "mybucket/path/to/terraform.tfstate"}}'
 
 # Release stuck lock (confirm no apply is actually running first)
 terraform force-unlock <lock-id>

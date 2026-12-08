@@ -7,9 +7,9 @@
 
 ---
 
-## CFS — Completely Fair Scheduler
+## CFS — Completely Fair Scheduler (kernels 2.6.23 – 6.5)
 
-Linux's default process scheduler since kernel 2.6.23. Goal: give every runnable process a fair share of CPU time.
+Linux's default process scheduler from kernel 2.6.23 until **6.6, when EEVDF replaced it** (see [EEVDF](#eevdf--the-current-default-linux-66) below). Goal: give every runnable process a fair share of CPU time. CFS is still worth learning first: `vruntime`, weights, per-CPU run queues and the red-black tree all carry over to EEVDF, and RHEL 8/9, Ubuntu 22.04 and other pre-6.6 kernels in production still run it.
 
 ```mermaid
 graph TD
@@ -39,7 +39,7 @@ graph TD
 - CFS always picks the task with the smallest `vruntime` (leftmost node in the red-black tree)
 - Nice value modifies how fast `vruntime` advances: nice -20 (highest priority) → vruntime advances slowly → gets scheduled more often
 
-**Scheduling latency (`sysctl kernel.sched_latency_ns`, default 6ms):** CFS guarantees every runnable task gets CPU within this window. With 10 tasks, each gets 0.6ms per cycle.
+**Scheduling latency (`sched_latency_ns`, default 6ms):** CFS guarantees every runnable task gets CPU within this window. With 10 tasks, each gets 0.6ms per cycle. (A `kernel.sched_latency_ns` sysctl until 5.13, then moved to `/sys/kernel/debug/sched/latency_ns`; removed entirely with EEVDF in 6.6.)
 
 The diagram above shows a snapshot of the tree. Step through what actually happens to a task over time:
 
@@ -79,6 +79,76 @@ The diagram above shows a snapshot of the tree. Step through what actually happe
 
 ---
 
+## EEVDF — the current default (Linux 6.6+)
+
+Linux 6.6 replaced CFS with **EEVDF (Earliest Eligible Virtual Deadline First)**, an algorithm from a 1995 paper adapted by Peter Zijlstra. Distros on 6.6+ kernels (Ubuntu 24.04, Debian 13, RHEL 10, Amazon Linux 2023 on 6.12, recent GKE/EKS node images) are running EEVDF, not CFS. The *goal* is unchanged — a fair share of CPU weighted by nice value — and so is most of the machinery: per-CPU run queues, a red-black tree, weighted `vruntime`. What changed is **how the next task is picked**.
+
+CFS had one question: *who has had the least CPU?* EEVDF asks two:
+
+1. **Is the task eligible?** Each task has a **lag** = the CPU time it *should* have received minus what it *did* receive. Lag ≥ 0 means the system owes it time → eligible. Lag < 0 means it has run ahead of its fair share → it waits, even if it would be leftmost by `vruntime`.
+2. **Among eligible tasks, whose virtual deadline is earliest?** Each task gets a **virtual deadline** = eligible time + (requested slice ÷ weight). A task asking for a *shorter* slice gets an *earlier* deadline, so it runs sooner — but for less time.
+
+```mermaid
+graph TD
+    classDef rq    fill:#3498db,stroke:#2980b9,color:#fff
+    classDef ok    fill:#2ecc71,stroke:#27ae60,color:#fff
+    classDef no    fill:#e74c3c,stroke:#c0392b,color:#fff
+    classDef pick  fill:#e67e22,stroke:#d35400,color:#fff
+
+    RQ["Per-CPU run queue (augmented RB-tree, ordered by virtual deadline)"]:::rq
+    A["Task A lag = +2ms deadline = 14ms"]:::ok
+    B["Task B lag = +1ms deadline = 11ms (short slice, e.g. audio / UI)"]:::ok
+    C["Task C lag = -3ms deadline = 9ms"]:::no
+    ELIG{"Eligible? lag >= 0"}
+    PICK["Earliest deadline among eligible → Task B runs"]:::pick
+
+    RQ --> A & B & C
+    A --> ELIG
+    B --> ELIG
+    C --> ELIG
+    ELIG -->|"A, B"| PICK
+    ELIG -->|"C: ran ahead, must wait"| WAIT["Task C waits until its lag returns to 0"]:::no
+```
+
+Task C has the earliest deadline but negative lag — it already got more than its share, so it is skipped. That eligibility check is what lets EEVDF give latency-sensitive tasks fast wakeups *without* letting them steal more than their fair share over time.
+
+<div class="tab-group">
+  <div class="tab-buttons">
+    <button data-tab="cfs" class="active">CFS (2.6.23 – 6.5)</button>
+    <button data-tab="eevdf">EEVDF (6.6+)</button>
+  </div>
+  <div class="tab-panels">
+    <div class="tab-panel active" data-tab-panel="cfs">
+      <strong>Pick rule:</strong> smallest <code>vruntime</code> (leftmost node). <strong>Latency control:</strong> global heuristics — <code>sched_latency_ns</code>, <code>sched_min_granularity_ns</code>, <code>sched_wakeup_granularity_ns</code> — plus wakeup-preemption special cases. <strong>Weakness:</strong> no way for a task to say "I need to run soon but only briefly"; latency-sensitive work relied on tuning knobs and out-of-tree "latency nice" patches.
+    </div>
+    <div class="tab-panel" data-tab-panel="eevdf">
+      <strong>Pick rule:</strong> earliest virtual deadline among tasks with lag ≥ 0. <strong>Latency control:</strong> one knob, <code>base_slice_ns</code> (0.75 ms × (1 + log2(nCPUs)), capped at 8 CPUs → 3 ms on most servers), plus a per-task slice request via <code>sched_setattr()</code>'s <code>sched_runtime</code> field (6.12+). <strong>Gain:</strong> fairness and latency come from the same algorithm instead of heuristics layered on top.
+    </div>
+  </div>
+</div>
+
+**What this means operationally:**
+- `nice`, `chrt`, cgroup `cpu.weight` and `cpu.max` all still work the same — they feed weights and bandwidth limits into EEVDF exactly as they did into CFS.
+- The CFS-era tunables (`sched_latency_ns`, `sched_min_granularity_ns`, `sched_wakeup_granularity_ns`) are **gone** on 6.6+. Old tuning guides and sysctl snippets that set them silently do nothing. Since 5.13 the remaining scheduler knobs live in debugfs, not sysctl: `cat /sys/kernel/debug/sched/base_slice_ns`.
+- "CFS bandwidth control" / "CFS quota" (`cpu.max`, the mechanism behind Kubernetes CPU limits) kept its name — it's the same throttling mechanism and still applies under EEVDF.
+- **sched_ext** (merged in 6.12) lets you load a whole scheduling policy as a BPF program at runtime, alongside EEVDF. Meta and Google use it for workload-specific schedulers; check with `cat /sys/kernel/sched_ext/state`.
+
+```bash
+uname -r                                     # 6.6+ → EEVDF
+cat /sys/kernel/debug/sched/base_slice_ns    # needs root + debugfs mounted
+ls /sys/kernel/debug/sched/                  # no latency_ns / min_granularity_ns on EEVDF kernels
+```
+
+<div class="quiz-card">
+  <p class="quiz-q">Under EEVDF, Task C has the earliest virtual deadline on the run queue but does not run next. What property of Task C explains this, and why would CFS have behaved differently?</p>
+  <button class="quiz-reveal">Reveal answer</button>
+  <div class="quiz-a" hidden>
+    Task C's lag is negative — it has already received more CPU than its fair share, so it isn't <em>eligible</em>. EEVDF only picks the earliest deadline among tasks with lag ≥ 0. CFS had no eligibility step: it simply ran the task with the smallest <code>vruntime</code>, and controlled latency with global tunables like <code>sched_latency_ns</code>, which no longer exist on 6.6+ kernels.
+  </div>
+</div>
+
+---
+
 ## Nice Values and Priority
 
 ```mermaid
@@ -105,7 +175,7 @@ renice -n 5 -p <PID>
 ps -o pid,ni,pri,cmd -p <PID>
 ```
 
-**Real-time priorities** (bypass CFS entirely):
+**Real-time priorities** (bypass the fair class — CFS or EEVDF — entirely):
 - `SCHED_FIFO` / `SCHED_RR` — fixed priority, preempts CFS tasks. Used by audio daemons, real-time systems.
 - `chrt -f 50 ./realtime-app` — run with FIFO scheduling at priority 50
 
@@ -210,7 +280,7 @@ High `nonvoluntary_ctxt_switches` = process is being preempted often = CPU-bound
 
 ## Go's Goroutine Scheduler (GMP Model)
 
-Go implements its own user-space scheduler on top of the Linux CFS scheduler.
+Go implements its own user-space scheduler on top of the kernel's fair scheduler (EEVDF on 6.6+, CFS before).
 
 ```mermaid
 graph TD
@@ -230,7 +300,7 @@ graph TD
         M1["M: OS Thread runs on CPU core Linux thread (clone)"]:::m
         M2["M: OS Thread"]:::m
 
-        KERN["Linux Kernel CFS schedules M threads"]:::kern
+        KERN["Linux kernel (EEVDF / CFS) schedules M threads"]:::kern
     end
 
     G1 --> P1

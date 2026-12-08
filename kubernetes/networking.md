@@ -551,7 +551,9 @@ graph LR
 
 ## Ingress
 
-Ingress is an HTTP(S) reverse proxy configuration. An Ingress resource defines routing rules; an **Ingress Controller** (nginx, AWS ALB Controller, Traefik) implements them.
+Ingress is an HTTP(S) reverse proxy configuration. An Ingress resource defines routing rules; an **Ingress Controller** (AWS Load Balancer Controller, Traefik, HAProxy, F5 NGINX Ingress Controller, and many others) implements them.
+
+> **The community `ingress-nginx` controller was retired in March 2026** — no more releases or security patches. The `Ingress` API itself is still GA, but new work should target [Gateway API](./gateway-api.md), and existing ingress-nginx installs should be migrated: see [Ingress NGINX Retirement and Migration](./gateway-api.md#ingress-nginx-retirement-and-migration).
 
 ```mermaid
 graph TD
@@ -562,7 +564,7 @@ graph TD
     classDef pod fill:#2ecc71,stroke:#27ae60,color:#fff,rx:6
 
     USER["User: GET https://api.example.com/payments"]:::ext
-    USER --> ALB["ALB / nginx (Ingress Controller)"]:::lb
+    USER --> ALB["ALB / Traefik / HAProxy (Ingress Controller)"]:::lb
     ALB -->|"host: api.example.com path: /payments/*"| SVC1["Service: payments-svc ClusterIP"]:::svc
     ALB -->|"host: api.example.com path: /orders/*"| SVC2["Service: orders-svc ClusterIP"]:::svc
     ALB -->|"host: admin.example.com"| SVC3["Service: admin-svc ClusterIP"]:::svc
@@ -577,10 +579,10 @@ kind: Ingress
 metadata:
   name: api-ingress
   annotations:
-    kubernetes.io/ingress.class: "alb"
     alb.ingress.kubernetes.io/scheme: "internet-facing"
     alb.ingress.kubernetes.io/certificate-arn: "arn:aws:acm:..."
 spec:
+  ingressClassName: alb        # replaces the deprecated kubernetes.io/ingress.class annotation
   rules:
     - host: api.example.com
       http:
@@ -1190,6 +1192,7 @@ graph TD
     classDef spec  fill:#3498db,stroke:#2980b9,color:#fff,rx:8
     classDef ctrl  fill:#9b59b6,stroke:#8e44ad,color:#fff,rx:8
     classDef cloud fill:#ff9900,stroke:#cc7a00,color:#000,rx:8
+    classDef retired fill:#7f8c8d,stroke:#e74c3c,color:#fff,stroke-dasharray: 5 5
 
     SPEC["Ingress resource (Kubernetes spec)
 apiVersion: networking.k8s.io/v1
@@ -1197,9 +1200,9 @@ kind: Ingress
 Rules: host/path --> service mapping
 Just configuration — does nothing by itself"]:::spec
 
-    SPEC -->|"implemented by"| NGINX["nginx Ingress Controller
-Open source, most common
-Annotation-heavy for advanced routing"]:::ctrl
+    SPEC -->|"implemented by"| NGINX["community ingress-nginx
+RETIRED March 2026, no security patches
+Migrate to Gateway API or another controller"]:::retired
     SPEC -->|"implemented by"| TRAEFIK["Traefik
 Auto-discovers Ingress resources
 Good for dynamic environments"]:::ctrl
@@ -1221,11 +1224,11 @@ annotations:
   nginx.ingress.kubernetes.io/rewrite-target: /$2
   nginx.ingress.kubernetes.io/use-regex: "true"
   nginx.ingress.kubernetes.io/proxy-body-size: "50m"
-  nginx.ingress.kubernetes.io/rate-limit: "100"
+  nginx.ingress.kubernetes.io/limit-rps: "100"
   nginx.ingress.kubernetes.io/ssl-redirect: "true"
 ```
 
-These annotations are nginx-specific. Switching to Traefik means rewriting all annotations. This is why **Gateway API** was created — it expresses advanced routing in proper typed resources (`HTTPRoute`, `TLSRoute`, `GRPCRoute`) instead of freeform annotations, and cleanly separates infrastructure concerns (which LB/controller) from application concerns (which path goes where).
+These annotations are specific to the community ingress-nginx controller. Switching to Traefik means rewriting all annotations — exactly the lock-in that made the March 2026 ingress-nginx retirement a real migration project for so many teams. This is why **Gateway API** was created — it expresses advanced routing in proper typed resources (`HTTPRoute`, `TLSRoute`, `GRPCRoute`) instead of freeform annotations, and cleanly separates infrastructure concerns (which LB/controller) from application concerns (which path goes where).
 
 ### When to Use What
 
@@ -1234,7 +1237,7 @@ These annotations are nginx-specific. Switching to Traefik means rewriting all a
 | Use case | Single service needing external access (e.g. one gRPC service with static IP) | Multiple HTTP/HTTPS services through one LB | Same as Ingress but with complex routing, multi-team clusters |
 | TLS | Manual (external LB handles it) | Controller handles cert from Secret | Native TLS policy resources |
 | Cost | High (1 LB per service) | Low (1 LB total) | Low (1 LB total) |
-| Complexity | Low | Medium | Higher (newer, less tooling) |
+| Complexity | Low | Medium | Medium (core API GA since v1.0 in 2023; broad implementation support, migration tooling via ingress2gateway) |
 | Non-HTTP protocols | Yes (NLB for TCP/UDP) | HTTP/HTTPS only (mostly) | TCP/UDP via `TCPRoute` |
 
 <div class="quiz-card">

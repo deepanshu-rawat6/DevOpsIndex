@@ -39,7 +39,7 @@ Contributing a new guide or retrofitting an old one? [`website/COMPONENTS.md`](.
 1. [Linux](#1-linux) — 23 guides
 2. [Networking](#2-networking) — 21 guides
 3. [Docker](#3-docker) — 11 guides
-4. [Kubernetes](#4-kubernetes) — 24 guides
+4. [Kubernetes](#4-kubernetes) — 25 guides
 5. [CI/CD](#5-cicd) — 10 guides
 6. [Infrastructure as Code](#6-infrastructure-as-code) — 8 guides
 7. [AWS](#7-aws) — 11 guides
@@ -47,9 +47,9 @@ Contributing a new guide or retrofitting an old one? [`website/COMPONENTS.md`](.
 9. [Monitoring](#9-monitoring) — 14 guides
 10. [Git](#10-git) — 4 guides
 11. [Advanced](#11-advanced) — 12 guides
-12. [AI Infrastructure](#12-ai-infrastructure) — 7 guides
+12. [AI Infrastructure](#12-ai-infrastructure) — 8 guides
 13. [MLOps](#13-mlops) — 7 guides
-14. [Database Internals](#14-database-internals) — 16 guides
+14. [Database Internals](#14-database-internals) — 19 guides
 15. [Databases on Kubernetes](#15-databases-on-kubernetes) — 10 guides
 16. [On-Prem VM Setup](#16-on-prem-vm-setup) — 9 guides
 17. [System Design](#17-system-design) — 16 guides
@@ -73,7 +73,7 @@ Contributing a new guide or retrofitting an old one? [`website/COMPONENTS.md`](.
 | [Linux Kernel TCP/IP Stack](./linux/networking.md) | How the Linux kernel moves packets through the TCP/IP stack — sockets, the accept queue, TCP state machine, TIME_WAIT, netfilter/iptables, and connection tuning |
 | [Linux Network Debugging Tools](./linux/network-tools.md) | Replacement for netstat. Reads directly from kernel via netlink. |
 | [Linux I/O Models](./linux/io-models.md) | How applications wait for data — the foundation of every high-performance server. |
-| [Linux Scheduler](./linux/scheduler.md) | Linux's default process scheduler since kernel 2.6.23. Goal: give every runnable process a fair share of CPU time. |
+| [Linux Scheduler](./linux/scheduler.md) | Linux's default process scheduler from kernel 2.6.23 until 6.6, when EEVDF replaced it (see EEVDF below). Goal: give every runnable process a fair share of CPU  |
 | [Linux Security](./linux/security.md) | Historically: root (uid 0) had all-or-nothing privilege. Capabilities split root power into ~40 distinct units. A process can have specific capabilities without |
 | [Memory Tuning](./linux/memory-tuning.md) | A field-level reference for reading and tuning Linux memory: what the kernel's own counters mean, how the OOM killer picks a victim, when swap helps vs hurts, a |
 | [strace, perf and Profiling](./linux/strace-perf.md) | Each major section below closes with a quick knowledge check — track how many you've cleared as you go: |
@@ -163,6 +163,7 @@ Read in the order listed.
 | [The Controller Pattern — Informers, Workqueues, and Reconcile Loops](./kubernetes/controller-pattern.md) | Every one of the ~30 built-in controllers in kube-controller-manager — Deployment, ReplicaSet, StatefulSet, Job, endpoint, namespace, garbage collection, all of |
 | [Custom Resources and the Operator Pattern — Extending the Kubernetes API](./kubernetes/custom-resources-operators.md) | controller-pattern.md's closing line already gave away the mechanism: an operator is an informer, a workqueue, and a level-triggered reconcile loop — pointed at |
 | [kubeadm — Self-Hosted Cluster Bootstrap](./kubernetes/kubeadm-bootstrap.md) | eks-architecture.md covers the managed-control-plane side of Kubernetes — the boundary where AWS takes over etcd, the API server, and the scheduler and hides al |
+| [Talos Linux — An API-Managed OS for Kubernetes Nodes](./kubernetes/talos-linux.md) | kubeadm-bootstrap builds a cluster on a general-purpose distro: you SSH in, install packages, edit files, and every node slowly drifts from the others. Talos Li |
 | [kube-proxy Modes](./kubernetes/kube-proxy-modes.md) | kube-proxy runs as a DaemonSet on every node. Its job: watch Services and EndpointSlices from the API server and program the local kernel to implement the Clust |
 | [Cross-Node Pod Networking](./kubernetes/cross-node-networking.md) | The Kubernetes networking model has three rules: |
 | [HPA and VPA — Deep Internals](./kubernetes/hpa-vpa-internals.md) | Every major section below ends with a quick knowledge check — try to answer before revealing. |
@@ -202,7 +203,7 @@ Read in the order listed.
 |------|--------|
 | [Infrastructure as Code (IaC)](./iac/README.md) | Managing infrastructure through versioned, reviewable code — the same discipline applied to application code. |
 | [Terraform Deep-Dive](./iac/terraform/README.md) | Every Terraform run walks the same loop: read your desired state from HCL, refresh what's actually running, diff the two, then reconcile reality to match the di |
-| [AWS CloudFormation](./iac/cloudformation/README.md) | CloudFormation is AWS's native IaC service. Unlike Terraform, state is fully managed by AWS — no state files to backup, no DynamoDB lock tables. Deep integratio |
+| [AWS CloudFormation](./iac/cloudformation/README.md) | CloudFormation is AWS's native IaC service. Unlike Terraform, state is fully managed by AWS — no state files to back up, no state locking to configure. Deep int |
 | [Pulumi](./iac/pulumi/README.md) | Infrastructure as Code using real programming languages (TypeScript, Python, Go, C#, Java) instead of a DSL. Same declarative resource-graph model as Terraform, |
 | [Ansible](./iac/ansible/README.md) | Ansible is an agentless automation tool. You write YAML that describes the desired state, and Ansible connects to remote machines (SSH on Linux, WinRM on Window |
 | [Ansible Core Concepts](./iac/ansible/core-concepts.md) | Everything you need to write real playbooks: inventory, plays, tasks, modules, variables, facts, handlers, and Jinja2 templates. |
@@ -327,6 +328,7 @@ Read in the order listed.
 |------|--------|
 | [AI Infrastructure](./ai-infra/README.md) | Platform engineering for AI/ML workloads — the substrate underneath models. Kubernetes stretched to its limits with GPUs, distributed compute, and high-throughp |
 | [GPU Scheduling on Kubernetes](./ai-infra/gpu-scheduling.md) | GPUs are exposed to Kubernetes as extended resources — not built-in like CPU/memory. A chain of components bridges the hardware to the pod spec. |
+| [Kueue — Job Queueing and GPU Quotas on Kubernetes](./ai-infra/kueue.md) | The default Kubernetes scheduler places pods, one at a time, as soon as they're created. That's wrong for shared GPU clusters: a 64-GPU training job shouldn't g |
 | [KubeRay — Distributed Compute on Kubernetes](./ai-infra/kuberay.md) | Ray is the standard framework for scaling Python and ML workloads across a cluster. KubeRay is the Kubernetes operator that manages Ray clusters as CRDs. |
 | [Model Serving Infrastructure](./ai-infra/model-serving.md) | Exposing ML models as production APIs. Two layers: KServe for the K8s-native orchestration layer, vLLM for the high-throughput LLM inference engine underneath. |
 | [LLMOps — Operating Large Language Models in Production](./ai-infra/llmops.md) | LLMOps extends standard DevOps/MLOps to cover the specific challenges of LLM-based systems: RAG pipelines, observability beyond metrics, cost control, and guard |
@@ -360,12 +362,14 @@ Read in the order listed.
 | [Databases — Internals, Features, and Operations](./databases/README.md) | Deep dives into each database: storage engine internals, WAL, replication, indexing, and operational patterns. |
 | [PostgreSQL Internals](./databases/postgres-internals.md) | How Postgres actually stores rows, orders concurrent writers, and keeps a replica in sync underneath psql — storage layout, MVCC and vacuum, WAL and replication |
 | [MySQL / InnoDB Internals](./databases/mysql-internals.md) | How MySQL's InnoDB engine actually writes, versions, and replicates rows underneath a client connection — the buffer pool, the redo/undo logs that make crashes  |
+| [Vitess — Horizontal Sharding for MySQL](./databases/vitess.md) | A single MySQL primary eventually runs out of room: write throughput, dataset size, replication lag or backup/restore time hit a wall that a bigger instance can |
 | [MongoDB Internals](./databases/mongodb-internals.md) | How MongoDB actually stores, replicates, and serves documents underneath mongosh — the storage engine, the oplog, how an election really resolves, and the write |
 | [Redis Internals](./databases/redis-internals.md) | How Redis actually stores data in memory, decides what to evict, persists it to disk, and keeps replicas and cluster nodes in sync underneath the command you ty |
 | [etcd Internals](./databases/etcd.md) | How etcd stores data, reaches consensus across a cluster, and serves as the source of truth for Kubernetes — the Raft log replication that keeps members consist |
 | [LSM Trees](./databases/lsm-trees.md) | Log-Structured Merge trees are the storage engine primitive behind RocksDB, Cassandra, LevelDB, and many modern write-heavy databases. They solve a fundamental  |
 | [Apache Kafka Internals](./databases/kafka-internals.md) | Storage internals, replication protocol, and the operational playbook for running Kafka for real — segments and indexes, the producer/consumer wire paths, ISR r |
 | [Understanding Kafka, One Log at a Time — A Field Guide](./databases/kafka-field-guide.md) | Everything underneath the Kafka UI you've been clicking through — brokers, partitions, replication, consumer groups, offsets, and message formats — explained fr |
+| [Apache Pulsar Internals](./databases/pulsar-internals.md) | Pulsar (built at Yahoo, Apache top-level project since 2018) solves the same problem as Kafka — a durable, replicated, ordered log with pub/sub on top — but spl |
 | [ClickHouse Internals](./databases/clickhouse-internals.md) | How ClickHouse actually stores, merges, and executes queries against columnar data at analytical scale — the MergeTree part lifecycle, why columnar storage and  |
 | [Elasticsearch Internals](./databases/elasticsearch-internals.md) | Distributed search and analytics engine built on Apache Lucene. Horizontally scalable, schema-flexible, and optimized for full-text search and near-real-time an |
 | [Database Replication](./databases/replication.md) | Cross-database replication reference — beginner to advanced. |
@@ -373,6 +377,7 @@ Read in the order listed.
 | [Database Backup Strategies](./databases/backup-strategies.md) | Cross-database backup reference — hot vs cold, physical vs logical, PITR, incremental, and tool selection. |
 | [Cassandra Internals](./databases/cassandra-internals.md) | Cassandra is a masterless distributed database built for write-heavy, always-available workloads. Every node is equal — no primary, no single point of failure.  |
 | [Apache Spark Internals](./databases/spark-internals.md) | Spark is an open-source distributed compute engine for large-scale data processing. It replaced Hadoop MapReduce as the de-facto batch/streaming compute layer — |
+| [Apache Iceberg & the Lakehouse](./databases/iceberg-lakehouse.md) | A data lake is a pile of Parquet files in object storage; a lakehouse adds a table format on top so those files behave like a database table — atomic commits, s |
 
 Read in the order listed.
 
@@ -407,7 +412,7 @@ Read in the order listed.
 | [etcd Cluster — VM Setup](./on-prem-vm/etcd.md) | Three VMs: etcd-1 (10.0.0.1), etcd-2 (10.0.0.2), etcd-3 (10.0.0.3). This guide walks every step from bare OS to a production-ready etcd cluster — TLS mutual aut |
 | [PostgreSQL Primary/Standby Replication & Backup on VMs](./on-prem-vm/postgres.md) | Two VMs: one primary (all writes) and one warm standby (streaming replication + backup source). This guide walks every step from bare OS to a production-ready c |
 | [Redis Sentinel Cluster & Backup on VMs](./on-prem-vm/redis.md) | Production runbook: Redis primary with two replicas, three Sentinel processes for automatic failover, RDB/AOF backup via replica BGSAVE, and Prometheus monitori |
-| [Apache Kafka — VM Cluster Setup](./on-prem-vm/kafka.md) | Three-broker Kafka cluster on bare-metal VMs: ZooKeeper quorum, broker configuration, topic management, producer/consumer tuning, JVM G1GC, JMX Prometheus monit |
+| [Apache Kafka — VM Cluster Setup](./on-prem-vm/kafka.md) | Three-node Kafka 4.x cluster on bare-metal VMs in KRaft mode (no ZooKeeper): controller quorum, broker configuration, topic management, producer/consumer tuning |
 | [Elasticsearch — VM Cluster Setup](./on-prem-vm/elasticsearch.md) | Three-node Elasticsearch cluster on bare-metal VMs: node roles, heap sizing, shard strategy, Index Lifecycle Management, snapshot repository, and Prometheus mon |
 | [ClickHouse — VM Cluster Setup](./on-prem-vm/clickhouse.md) | Two-shard, two-replica ClickHouse cluster on bare-metal VMs: ClickHouse Keeper for coordination, ReplicatedMergeTree table engine, distributed tables, tiered st |
 

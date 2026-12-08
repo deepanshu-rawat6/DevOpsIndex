@@ -75,9 +75,10 @@ n := runtime.GOMAXPROCS(0)     // read current value, 0 = no change
 GOMAXPROCS=4 ./myapp
 ```
 
-Defaults to `runtime.NumCPU()` — the number of logical CPUs visible to the process. **In containers**, this used to over-count if it read host CPU count instead of the cgroup CPU quota, causing excessive OS thread creation and context-switch overhead. Go 1.5–1.24 do NOT read cgroup limits automatically for `GOMAXPROCS`; use [`uber-go/automaxprocs`](https://github.com/uber-go/automaxprocs) or set `GOMAXPROCS` explicitly to match the pod's CPU limit.
+Defaults to `runtime.NumCPU()` — the number of logical CPUs visible to the process. **In containers**, that over-counts: a pod limited to 2 CPUs on a 64-core node got 64 Ps and was CPU-throttled. **Go 1.25+ fixes this by default on Linux** — `GOMAXPROCS` becomes the cgroup CPU limit (rounded up) when that is lower than the core count, and is re-checked periodically if the limit changes ([details](./runtime-scheduler.md#gomaxprocs-in-containers-go-125)). On Go 1.5–1.24, use [`uber-go/automaxprocs`](https://github.com/uber-go/automaxprocs) or set `GOMAXPROCS` explicitly to match the pod's CPU limit.
 
 ```go
+// Only needed on Go ≤ 1.24 (or a go.mod older than 1.25):
 import _ "go.uber.org/automaxprocs" // sets GOMAXPROCS = cgroup CPU quota on init
 ```
 
@@ -326,7 +327,7 @@ func (e *ConfigError) Unwrap() error { return e.Err }
 | [go/concurrency.md](./concurrency.md) | Worker pool, fan-out/fan-in, pipeline, goroutine leaks, race detection | SDE-1/2 |
 | [go/context.md](./context.md) | Cancellation propagation, errgroup, context in HTTP servers, common mistakes | SDE-1/2 |
 | go/sync-primitives.md | Mutex/RWMutex, sync.WaitGroup, sync.Once, atomic, sync.Pool, sync.Map | SDE-2 |
-| [go/runtime-scheduler.md](./runtime-scheduler.md) | GMP scheduler internals, work stealing, async preemption, netpoller, GOMAXPROCS | SDE-2/3 |
+| [go/runtime-scheduler.md](./runtime-scheduler.md) | GMP scheduler internals, work stealing, async preemption, netpoller, GOMAXPROCS (container-aware since Go 1.25) | SDE-2/3 |
 | [go/error-handling.md](./error-handling.md) | error interface, sentinel errors, %w wrapping, errors.Is/As, log/slog, panic vs error | SDE-1/2 |
 | [go/http-patterns.md](./http-patterns.md) | net/http server, middleware chaining, graceful shutdown, HTTP client pool, httptest | SDE-2 |
 
@@ -363,7 +364,7 @@ Disable a select case              → nil channel
 Signal "no more work"              → close(ch)
 Non-blocking check                 → select { ... default: }
 Bound wait time                    → select { ... case <-time.After(d): }
-Match host CPU quota in containers → automaxprocs or explicit GOMAXPROCS
+Match container CPU limit          → Go 1.25+ default (automaxprocs on ≤1.24)
 Preserve error chain               → fmt.Errorf("...: %w", err)
 Check for a specific error         → errors.Is(err, ErrX)
 Extract structured error data      → errors.As(err, &target)

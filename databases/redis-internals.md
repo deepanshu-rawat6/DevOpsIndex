@@ -714,6 +714,79 @@ A single node marking another PFAIL is just one opinion — it takes a majority 
 
 ---
 
+## Redis vs Valkey — the 2024 Licence Split
+
+Everything above describes the Redis engine design, which both **Redis** and **Valkey** still share. Which one you run in 2026 is mostly a licensing and vendor decision:
+
+```mermaid
+graph LR
+    classDef bsd  fill:#2ecc71,stroke:#27ae60,color:#000
+    classDef src  fill:#e74c3c,stroke:#c0392b,color:#fff
+    classDef mix  fill:#f39c12,stroke:#d68910,color:#000
+
+    R72["Redis 7.2 (BSD-3, last open-source-licensed Redis)"]:::bsd
+    R72 --> R74["Redis 7.4 (Mar 2024) RSALv2 / SSPLv1 source-available"]:::src
+    R74 --> R8["Redis 8 (May 2025) adds AGPLv3 option, Redis Stack modules folded into core"]:::mix
+    R72 --> V["Valkey fork (Mar 2024) Linux Foundation, BSD-3"]:::bsd
+    V --> V8["Valkey 8.0 (2024) faster I/O threads, dual-channel replication"]:::bsd
+    V8 --> V81["Valkey 8.1 (2025) new hashtable ~20% less memory, JSON / Bloom / Search modules"]:::bsd
+    V81 --> V9["Valkey 9.0 (Oct 2025) atomic slot migration, hash field expiry, multiple DBs in cluster mode"]:::bsd
+```
+
+- **Why the fork happened:** in March 2024 Redis Ltd. moved Redis from BSD-3 to the source-available RSALv2/SSPLv1 licences, mainly to stop cloud providers offering it as a managed service. Within weeks AWS, Google Cloud, Oracle, Ericsson and others forked the last BSD release (7.2.4) as **Valkey** under the Linux Foundation. Redis 8 later added AGPLv3 as an OSI-approved option, but by then the managed-service market had moved.
+- **Where it runs:** AWS ElastiCache and MemoryDB, and Google Cloud Memorystore, offer Valkey engines (AWS prices Valkey below its Redis OSS engine). Most Linux distros ship Valkey in place of newer Redis versions. Redis 8 is what Redis Cloud / Redis Enterprise run.
+- **Compatibility:** Valkey speaks the same RESP protocol and commands as Redis OSS 7.2, so existing clients (`redis-py`, `go-redis`, Jedis, Lettuce) work unchanged. Divergence grows from there: features added to Redis after 7.2 may not exist in Valkey (and vice versa), and RDB snapshots written by Redis 7.4+ use newer format versions that Valkey may refuse to load — migrate by replication from a 7.2-compatible source or by a dump/restore, not by copying a new-format RDB.
+
+**Atomic slot migration (Valkey 9.0)** changes the [cluster resharding](#redis-cluster-internals) mechanics described above. Classic resharding moves a slot **key by key** with `MIGRATE`; while it runs, the slot is split across two nodes, clients get `ASK` redirects, and one huge key can block or fail the whole migration. Valkey 9 moves the **whole slot** as a replication-style stream and hands ownership over in one atomic step:
+
+<div class="tab-group">
+  <div class="tab-buttons">
+    <button data-tab="legacy-mig" class="active">Key-by-key (Redis / Valkey ≤ 8)</button>
+    <button data-tab="atomic-mig">Atomic slot migration (Valkey 9)</button>
+  </div>
+  <div class="tab-panels">
+    <div class="tab-panel active" data-tab-panel="legacy-mig">
+<pre><code class="language-mermaid">sequenceDiagram
+    participant Op as Operator / redis-cli --cluster
+    participant S as Source node
+    participant T as Target node
+    participant C as Client
+    Op->>T: CLUSTER SETSLOT 42 IMPORTING source
+    Op->>S: CLUSTER SETSLOT 42 MIGRATING target
+    loop every key in slot 42
+        Op->>S: MIGRATE target key (blocks on big keys)
+    end
+    C->>S: GET k (already moved)
+    S-->>C: ASK redirect to target
+    Op->>S: CLUSTER SETSLOT 42 NODE target
+</code></pre>
+    </div>
+    <div class="tab-panel" data-tab-panel="atomic-mig">
+<pre><code class="language-mermaid">sequenceDiagram
+    participant Op as Operator
+    participant S as Source node
+    participant T as Target node
+    participant C as Client
+    Op->>S: CLUSTER MIGRATESLOTS (one command, one or more slot ranges)
+    S->>T: snapshot of slot data, then live write stream
+    Note over S: source keeps serving all keys in the slot
+    C->>S: GET k
+    S-->>C: value (no ASK redirects mid-migration)
+    S->>T: atomic ownership handoff once caught up
+    Note over S,T: source deletes its copy only after handoff
+</code></pre>
+    </div>
+  </div>
+</div>
+
+<div class="quiz-card">
+  <p class="quiz-q">A team runs self-managed Redis 7.2 and wants to keep an OSI-approved licence and stay on a drop-in compatible engine. What are their two options, and which one keeps client code and RDB files unchanged?</p>
+  <button class="quiz-reveal">Reveal answer</button>
+  <div class="quiz-a" hidden>Valkey (BSD-3, forked from 7.2.4) or Redis 8 under its AGPLv3 option. Valkey is the drop-in path from 7.2: same RESP protocol and commands, and it loads 7.2-format RDB files. Redis 8 also keeps clients working, but AGPLv3 carries copyleft obligations for network services, and it's a different licence decision rather than a continuation of BSD.</div>
+</div>
+
+---
+
 ## Lua Scripting (Atomic Operations)
 
 ```bash

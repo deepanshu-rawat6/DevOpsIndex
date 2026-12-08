@@ -1,6 +1,6 @@
 # AWS CloudFormation
 
-CloudFormation is AWS's native IaC service. Unlike Terraform, state is fully managed by AWS — no state files to backup, no DynamoDB lock tables. Deep integration with every AWS service.
+CloudFormation is AWS's native IaC service. Unlike Terraform, state is fully managed by AWS — no state files to back up, no state locking to configure. Deep integration with every AWS service.
 
 <div class="quiz-progress" data-quiz-progress>
   <span class="quiz-progress-label">0/0 checks</span>

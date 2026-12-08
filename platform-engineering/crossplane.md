@@ -264,7 +264,7 @@ Applied to a patch value before it reaches the destination:
 - Not self-healing: if infrastructure drifts from state, `plan` shows it but nothing fixes it automatically.
 - Developer self-service is hard: Terraform requires pipeline execution, not a `kubectl apply`.
 - No native Kubernetes RBAC integration: credentials management is external.
-- State locking: concurrent applies require a DynamoDB or GCS lock table.
+- State locking: concurrent applies need a locking backend (S3 `use_lockfile`, GCS object locks, or HCP Terraform) and pipelines that respect it.
 - Module versioning: breaking changes in shared modules affect all consumers.
 
   </div>

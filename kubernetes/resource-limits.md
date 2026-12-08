@@ -39,23 +39,48 @@ resources:
 <div class="quiz-card">
   <p class="quiz-q">A container exceeds its CPU limit vs exceeds its memory limit — what happens in each case?</p>
   <button class="quiz-reveal">Reveal answer</button>
-  <div class="quiz-a" hidden>Exceeding the <strong>CPU</strong> limit gets you <strong>throttled</strong> &mdash; the CFS quota runs out and the container is paused until the next period, but nothing crashes. Exceeding the <strong>memory</strong> limit gets the container <strong>OOMKilled</strong> &mdash; it's terminated and restarted. CPU is a soft, compressible ceiling; memory is a hard, incompressible one.</div>
+  <div class="quiz-a" hidden>Exceeding the <strong>CPU</strong> limit gets you <strong>throttled</strong> &mdash; the CFS bandwidth quota (<code>cpu.max</code>) runs out and the container is paused until the next period, but nothing crashes. Exceeding the <strong>memory</strong> limit gets the container <strong>OOMKilled</strong> &mdash; it's terminated and restarted. CPU is a soft, compressible ceiling; memory is a hard, incompressible one.</div>
 </div>
 
 ---
 
-## 2. CPU Throttling (CFS Quota)
+## 2. CPU Throttling (CFS Bandwidth Control)
 
-The Linux CFS (Completely Fair Scheduler) enforces CPU limits via two cgroup knobs:
+The kernel enforces CPU limits with **CFS bandwidth control** — the name stuck even though EEVDF replaced CFS as the scheduler in Linux 6.6; the quota mechanism is the same. The kubelet translates `resources` into cgroup files. Kubernetes nodes run **cgroup v2** today: v2 has been stable in Kubernetes since 1.25, v1 entered maintenance mode in 1.31, and from **1.35 the kubelet refuses to start on a cgroup v1 node** by default (`failCgroupV1: true`). Older guides, and v1-era distros (CentOS 7, Amazon Linux 2), show the v1 file names below.
 
+| Kubernetes setting | cgroup v2 (current) | cgroup v1 (legacy) |
+|---|---|---|
+| `limits.cpu: 2` | `cpu.max` = `200000 100000` (quota period, µs) | `cpu.cfs_quota_us` = `200000`, `cpu.cfs_period_us` = `100000` |
+| `requests.cpu: 500m` | `cpu.weight` (1–10000; derived from shares) | `cpu.shares` = `512` |
+| `limits.memory: 1Gi` | `memory.max` = `1073741824` | `memory.limit_in_bytes` |
+| throttling stats | `cpu.stat`: `nr_periods`, `nr_throttled`, `throttled_usec` | `cpu.stat`: `nr_periods`, `nr_throttled`, `throttled_time` (ns) |
+| OOM kills | `memory.events`: `oom_kill` | `memory.oom_control` |
+
+```mermaid
+graph TD
+    classDef root fill:#3498db,stroke:#2980b9,color:#fff
+    classDef qos  fill:#9b59b6,stroke:#8e44ad,color:#fff
+    classDef pod  fill:#f39c12,stroke:#d68910,color:#000
+    classDef ctr  fill:#2ecc71,stroke:#27ae60,color:#000
+
+    R["/sys/fs/cgroup (cgroup2 unified hierarchy)"]:::root --> KP["kubepods.slice"]:::qos
+    KP --> G["kubepods-pod&lt;uid&gt;.slice (Guaranteed pods sit directly here)"]:::pod
+    KP --> BU["kubepods-burstable.slice"]:::qos
+    KP --> BE["kubepods-besteffort.slice"]:::qos
+    BU --> BP["kubepods-burstable-pod&lt;uid&gt;.slice: pod-level cpu.max, memory.max"]:::pod
+    BP --> C1["cri-containerd-&lt;id&gt;.scope: cpu.max = 200000 100000, memory.max, cpu.stat"]:::ctr
 ```
-cpu.cfs_period_us = 100000   (100ms period)
-cpu.cfs_quota_us  = 200000   (2 CPU × 100ms = 200ms of CPU per period)
+
+With one unified hierarchy, every controller (cpu, memory, io, pids) for a container lives in **one directory** — v1 had a separate tree per controller (`/sys/fs/cgroup/cpu/...`, `/sys/fs/cgroup/memory/...`). That's also what enables v2-only features like memory QoS (`memory.high`), PSI pressure metrics, and safe rootless containers.
+
+```bash
+# Which cgroup version is this node on?
+stat -fc %T /sys/fs/cgroup     # cgroup2fs = v2, tmpfs = v1
 ```
 
 **Throttle formula:**
 ```
-throttle% = throttled_periods / total_periods × 100
+throttle% = nr_throttled / nr_periods × 100
 ```
 
 **Why 2 CPU limit spikes p99 latency on a 0.1 CPU avg app:**
@@ -73,10 +98,11 @@ The average CPU is low (0.1 CPU), but a single burst can consume the entire quot
 
 **How to inspect throttling:**
 ```bash
-# Check throttle stats in a running container
-kubectl exec <pod> -- cat \
-  /sys/fs/cgroup/cpu/cpu.stat
-# look for: throttled_time, nr_throttled
+# Check throttle stats from inside a running container (cgroup v2: the container's own cgroup is mounted at /sys/fs/cgroup)
+kubectl exec <pod> -- cat /sys/fs/cgroup/cpu.stat
+# look for: nr_periods, nr_throttled, throttled_usec
+kubectl exec <pod> -- cat /sys/fs/cgroup/cpu.max
+# 200000 100000  ← quota and period in µs (2 CPUs); "max 100000" = no limit
 
 # Prometheus metric (requires cAdvisor)
 container_cpu_cfs_throttled_periods_total
@@ -527,10 +553,12 @@ rate(container_cpu_cfs_periods_total[5m])
 # Check throttling for a specific pod directly from cgroup
 NODE=$(kubectl get pod <pod> -o jsonpath='{.spec.nodeName}')
 # On the node (or via privileged debug pod):
-cat /sys/fs/cgroup/cpu/kubepods/burstable/pod<uid>/<container-id>/cpu.stat
-# nr_periods:    100000   ← total CFS periods
-# nr_throttled:  40000    ← periods where throttling occurred  
-# throttled_time: 2000000000  ← nanoseconds throttled (2 seconds)
+# cgroup v2 + systemd cgroup driver (dashes in the pod UID become underscores):
+cat /sys/fs/cgroup/kubepods.slice/kubepods-burstable.slice/kubepods-burstable-pod<uid>.slice/cri-containerd-<container-id>.scope/cpu.stat
+# nr_periods     100000      ← total CFS bandwidth periods
+# nr_throttled   40000       ← periods where throttling occurred
+# throttled_usec 2000000     ← microseconds throttled (2 seconds)
+# (cgroup v1 nodes: /sys/fs/cgroup/cpu/kubepods/burstable/pod<uid>/<container-id>/cpu.stat, throttled_time in ns)
 # throttle ratio: 40000/100000 = 40% throttled
 ```
 

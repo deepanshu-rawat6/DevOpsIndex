@@ -5,26 +5,27 @@
 | [README.md](./README.md) | Architecture, kubectl apply flow, scheduler, taints/affinity |
 | [kubectl-cheatsheet.md](./kubectl-cheatsheet.md) | Context switching, pod/deployment/debug operations, one-liners, jsonpath |
 | [networking.md](./networking.md) | Services, ClusterIP internals, DNS, Ingress, NetworkPolicy |
-| [workloads.md](./workloads.md) | Pod lifecycle, probes, QoS, rolling updates, StatefulSet, DaemonSet, Jobs |
+| [workloads.md](./workloads.md) | Pod lifecycle, probes, QoS, rolling updates, StatefulSet, init containers, native sidecar containers, DaemonSet, Jobs |
 | [storage.md](./storage.md) | PV/PVC/StorageClass, dynamic provisioning, CSI, volume snapshots |
-| [autoscaling.md](./autoscaling.md) | HPA, VPA, KEDA, Cluster Autoscaler |
+| [autoscaling.md](./autoscaling.md) | HPA, VPA (incl. InPlaceOrRecreate), in-place pod resize, KEDA, Cluster Autoscaler |
 | [rbac.md](./rbac.md) | ServiceAccount, Role/ClusterRole, RoleBinding, auth chain |
 | [helm.md](./helm.md) | Chart structure, templating, hooks, library charts, Helmfile, debugging |
 | [eks-architecture.md](./eks-architecture.md) | EKS managed control plane, VPC CNI, IRSA, node groups |
-| [resource-limits.md](./resource-limits.md) | Requests vs limits, CFS throttling, QoS classes, LimitRange, ResourceQuota, node allocatable chain |
+| [resource-limits.md](./resource-limits.md) | Requests vs limits, CPU throttling and cgroup v2 files, QoS classes, LimitRange, ResourceQuota, node allocatable chain |
 | [coredns.md](./coredns.md) | Corefile plugins, ndots:5 problem, forwarding, caching, debugging, NodeLocal DNSCache |
 | [pod-lifecycle.md](./pod-lifecycle.md) | Startup sequence (sandbox→CNI→image→probes), admission controller chain, server-side apply, termination race |
 | [controller-pattern.md](./controller-pattern.md) | Informers, Reflector/Indexer local cache, SharedInformer, workqueue key-dedup, level-triggered vs edge-triggered reconcile, resync, leader election (Lease mechanics) |
 | [custom-resources-operators.md](./custom-resources-operators.md) | CRD registration, OpenAPI v3 schema validation, versions/conversion, status/scale subresources, aggregation layer, ownerReferences/GC, finalizers, operator examples |
 | [kubeadm-bootstrap.md](./kubeadm-bootstrap.md) | Self-hosted cluster bootstrap: PKI/CA generation, static pods, bootstrap tokens/TLS bootstrapping, stacked vs external etcd HA topology |
+| [talos-linux.md](./talos-linux.md) | Talos Linux: immutable API-managed node OS, machine config, talosctl bootstrap, A/B upgrades and rollback, system extensions, when to choose it |
 | [kube-proxy-modes.md](./kube-proxy-modes.md) | iptables O(n) problem, IPVS O(1) + LB algorithms, Cilium/eBPF socket-level LB, comparison table |
 | [cross-node-networking.md](./cross-node-networking.md) | Same-node packet walk, VXLAN overlay, Calico BGP direct routing, AWS VPC CNI flat network, MTU |
 | [hpa-vpa-internals.md](./hpa-vpa-internals.md) | HPA control loop internals, VPA components, singleton VPA, HPA+VPA conflict |
 | [scheduler-internals.md](./scheduler-internals.md) | Filter + Score plugins, FailedScheduling events, full pod scheduling sequence |
 | [policy-security.md](./policy-security.md) | OPA/Gatekeeper, Kyverno, multi-tenancy, ResourceQuota, NetworkPolicy isolation, PSA, seccomp, AppArmor |
 | [node-shutdown.md](./node-shutdown.md) | Graceful shutdown (systemd inhibitor), pod eviction ordering, node drain, non-graceful shutdown, lifecycle taints |
-| [cluster-upgrades.md](./cluster-upgrades.md) | Version skew policy, kubeadm upgrade sequence, EKS/GKE managed upgrades, blue-green node group strategy, deprecated API handling |
-| [gateway-api.md](./gateway-api.md) | GatewayClass/Gateway/HTTPRoute resource model, Ingress migration, canary routing, Envoy Gateway, Cilium eBPF implementation |
+| [cluster-upgrades.md](./cluster-upgrades.md) | Version skew policy (n-3 kubelets), kubeadm upgrade sequence, 1.35/1.36 node changes (cgroup v1, containerd 2, ipvs), EKS/GKE managed upgrades, blue-green node group strategy, deprecated API handling |
+| [gateway-api.md](./gateway-api.md) | GatewayClass/Gateway/HTTPRoute resource model, Ingress NGINX retirement and migration, Ingress migration, canary routing, Envoy Gateway, Cilium eBPF implementation |
 | [cost-optimization.md](./cost-optimization.md) | VPA + Goldilocks right-sizing, Kubecost chargeback, Spot node pools with Karpenter, bin-packing, idle resource detection |
 
 Most major sections below end with a quick knowledge check — track how many you've cleared as you go:

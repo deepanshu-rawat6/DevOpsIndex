@@ -414,7 +414,7 @@ helm rollback myapp 2 -n myapp       # specific revision
 | containerd-shim role (why containers survive containerd restart) | Container runtime internals |
 | CRI gRPC interface (kubelet → containerd, no dockerd) | K8s internals |
 | ALB target group deregistration delay and connection draining | Zero-downtime deploys |
-| Terraform DynamoDB locking — race conditions and how lock prevents them | IaC at team scale |
+| Terraform state locking (S3 `use_lockfile`; legacy DynamoDB) — race conditions and how the lock prevents them | IaC at team scale |
 | ArgoCD ApplicationSet multi-cluster management | Platform GitOps |
 | Sequential vs parallel CD tradeoffs | System design |
 | `helm upgrade --atomic` auto-rollback mechanism | Production reliability |

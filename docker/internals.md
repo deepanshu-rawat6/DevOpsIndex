@@ -146,8 +146,9 @@ cgroups (control groups) enforce **resource limits**. Docker translates `--memor
 
 ```mermaid
 graph TD
-    DOCKER["docker run --memory 512m --cpus 0.5"] --> CG_MEM["cgroup memory controller<br>/sys/fs/cgroup/memory/docker/CONTAINER_ID/memory.limit_in_bytes<br>= 536870912 (512MB)"]
-    DOCKER --> CG_CPU["cgroup CPU controller<br>/sys/fs/cgroup/cpu/docker/CONTAINER_ID/cpu.cfs_quota_us = 50000<br>cpu.cfs_period_us = 100000<br>(50% of one CPU)"]
+    DOCKER["docker run --memory 512m --cpus 0.5"] --> SCOPE["cgroup v2 (one directory per container)<br>/sys/fs/cgroup/system.slice/docker-CONTAINER_ID.scope/"]
+    SCOPE --> CG_MEM["memory.max = 536870912 (512MB)<br>v1: memory/docker/ID/memory.limit_in_bytes"]
+    SCOPE --> CG_CPU["cpu.max = 50000 100000 (quota period, µs)<br>v1: cpu/docker/ID/cpu.cfs_quota_us + cpu.cfs_period_us"]
     KERNEL["Linux kernel scheduler"] --> CG_CPU
     KERNEL --> CG_MEM
 ```
@@ -161,15 +162,16 @@ cat /sys/fs/cgroup/memory.max                       # cgroup v2
 docker inspect <container> --format='{{.HostConfig.Memory}}'
 # 536870912
 
-# Verify CPU throttling
-cat /sys/fs/cgroup/cpu/docker/CONTAINER_ID/cpu.stat
-# nr_throttled: 45   ← this many scheduling periods were throttled
+# Verify CPU throttling (cgroup v2, systemd cgroup driver — the default on current distros)
+cat /sys/fs/cgroup/system.slice/docker-<full-container-id>.scope/cpu.stat
+# nr_throttled 45   ← this many scheduling periods were throttled
+# cgroup v1 hosts: /sys/fs/cgroup/cpu/docker/<id>/cpu.stat
 ```
 
 <div class="quiz-card">
-  <p class="quiz-q"><code>docker run --cpus 0.5</code> sets <code>cpu.cfs_quota_us=50000</code> against <code>cpu.cfs_period_us=100000</code>. What does that ratio actually enforce?</p>
+  <p class="quiz-q"><code>docker run --cpus 0.5</code> writes <code>cpu.max = 50000 100000</code> (cgroup v2; on v1, <code>cpu.cfs_quota_us=50000</code> against <code>cpu.cfs_period_us=100000</code>). What does that ratio actually enforce?</p>
   <button class="quiz-reveal">Reveal answer</button>
-  <div class="quiz-a" hidden>50% of <em>one</em> CPU &mdash; the kernel scheduler gives this container 50,000 out of every 100,000 microseconds of a single core. It's not "50% of all cores." Periods where the container tries to use more than its quota show up as <code>nr_throttled</code> in the cgroup CPU stats.</div>
+  <div class="quiz-a" hidden>Half of <em>one</em> CPU's worth of time &mdash; the container may consume 50,000 µs of CPU time in every 100,000 µs period, summed across all its threads and cores (two threads could each run 25 ms on different cores, then both wait). It's not "50% of all cores." Periods where the container tries to use more than its quota show up as <code>nr_throttled</code> in the cgroup CPU stats.</div>
 </div>
 
 ---
