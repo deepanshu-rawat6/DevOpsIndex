@@ -1,0 +1,12 @@
+{
+  "2026-12-08": [
+    "Accuracy review against current releases (Linux 6.6+, Kubernetes 1.35/1.36, Kafka 4.x, Go 1.25, Terraform 1.16).",
+    "**Linux:** scheduler guide now covers EEVDF (default since 6.6) alongside CFS.",
+    "**Kubernetes:** VPA modes corrected (no \"Request\" mode; `InPlaceOrRecreate` added, `Auto` deprecated) and in-place pod resize (GA 1.35) added; version skew updated to n-3 kubelets with 1.33–1.36 examples, removed-API table to 1.32, and 1.35/1.36 node changes (cgroup v1, containerd 2, ipvs); Ingress NGINX retirement (March 2026) and migration to Gateway API; native sidecar containers; cgroup v2 file names for CPU/memory limits.",
+    "**Kafka:** KRaft history corrected; on-prem VM guide rewritten for Kafka 4.4 without ZooKeeper; Strimzi guide moved to KRaft + KafkaNodePool.",
+    "**Go:** container-aware GOMAXPROCS (Go 1.25).",
+    "**Terraform / IaC:** current version 1.16.x and licensing; S3 backend switched to native locking (`use_lockfile`), DynamoDB locking marked deprecated across IaC and SRE guides.",
+    "**Redis:** Redis vs Valkey licence split and Valkey 9 atomic slot migration.",
+    "**New guides:** Kueue, Apache Iceberg & the lakehouse, Vitess, Apache Pulsar, Talos Linux."
+  ]
+}

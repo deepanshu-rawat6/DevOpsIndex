@@ -7,6 +7,7 @@
   },
   "scripts": {
     "readme": "node scripts/gen-readme.js",
+    "changelog": "node scripts/gen-changelog.js",
     "dev": "node scripts/sync-content.js && astro dev",
     "build": "node scripts/sync-content.js && astro build && npx pagefind --site dist",
     "preview": "astro preview",
